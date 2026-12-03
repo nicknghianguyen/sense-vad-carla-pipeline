@@ -1,0 +1,28 @@
+# Rendered output is never committed (videos, frames, sensor data, recorder logs)
+out/
+dataset_*/
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.jpg
+*.jpeg
+*.png
+*.npy
+*.npz
+*.ply
+recording.log
+frames/
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Local agent settings
+.claude/settings.local.json

@@ -1,0 +1,9 @@
+# Python 3.10 (the version the dataset was rendered with). CARLA itself (the simulator) is installed separately:
+# see docs/SETUP.md. Versions are the ones used to render the dataset.
+carla==0.9.16          # or the wheel in $CARLA_ROOT/PythonAPI/carla/dist/
+numpy>=1.24            # rendered with 2.2.6
+opencv-python>=4.8     # video writing, frame conversion
+pygame>=2.5            # live preview window only (not needed with --no-display)
+networkx>=3.0          # used by CARLA's navigation agents (PythonAPI/carla/agents)
+shapely>=2.0           # used by CARLA's navigation agents
+# system: ffmpeg + ffprobe (sudo apt install ffmpeg)

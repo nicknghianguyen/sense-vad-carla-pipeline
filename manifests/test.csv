@@ -1,0 +1,65 @@
+split,label,variant,seed,site,weather,extra_args,total_frames,anomaly_start,anomaly_end,trim_start,trim_end,note
+test,abnormal_person_behavior,anomaly,10,town10hd_road5,CloudySunset,,881,135,880,20,0,
+test,abnormal_person_behavior,anomaly,11,town01_road1,SoftRainNoon,,979,226,978,20,0,
+test,abnormal_person_behavior,anomaly,12,town02_road7,WetNoon,,1133,378,1132,20,0,
+test,abnormal_person_behavior,nominal,10,town10hd_road5,CloudySunset,,881,-1,-1,20,0,
+test,av_dead_end,anomaly,11,town01_road3,CloudySunset,,2031,1271,2030,20,0,shipped clip predates walker braking / collision sensors
+test,av_dead_end,anomaly,12,town03_road19,WetNoon,,2031,606,2030,20,0,shipped clip predates walker braking / collision sensors
+test,av_dead_end,anomaly,13,town04_road29,FoggyMorning,,2031,1522,2030,20,0,
+test,av_dead_end,nominal,11,town01_road3,CloudySunset,,2031,-1,-1,20,0,shipped clip predates walker braking / collision sensors
+test,bag_theft,anomaly,12,town02_road7,CloudyNoon,,1009,429,1008,20,0,
+test,bag_theft,anomaly,13,town03_road3,ClearSunset,,803,238,802,20,0,
+test,bag_theft,anomaly,14,town05_road24,CloudyNoon,,817,251,816,20,0,
+test,bag_theft,nominal,12,town02_road7,CloudyNoon,,1009,-1,-1,20,0,
+test,bike_collision,anomaly,10,town10hd_road5,CloudyNoon,,714,459,713,20,0,
+test,bike_collision,anomaly,11,town01_road1,CloudyNoon,,759,334,758,20,0,
+test,bike_collision,anomaly,12,town02_road7,WetCloudyNoon,,915,568,914,20,0,
+test,bike_collision,nominal,10,town10hd_road5,CloudyNoon,,714,-1,-1,20,0,
+test,child_abduction,anomaly,10,town10hd_road5,HardRainNoon,,921,339,920,20,0,label renamed from person_being_carried -> kid_occlusion -> child_abduction
+test,child_abduction,anomaly,11,town01_road1,FoggyNoon,,965,379,964,20,0,label renamed from person_being_carried -> kid_occlusion -> child_abduction
+test,child_abduction,anomaly,12,town02_road7,WetNight,,1123,538,1122,20,0,label renamed from person_being_carried -> kid_occlusion -> child_abduction
+test,child_abduction,nominal,10,town10hd_road5,HardRainNoon,,921,-1,-1,20,0,label renamed from person_being_carried -> kid_occlusion -> child_abduction
+test,child_chase_game,anomaly,10,town01_road1,WetCloudyNoon,,774,356,773,20,0,shipped clip predates the kerb step-up / stopped-ego fixes
+test,child_chase_game,anomaly,13,town05_road24,FoggyNoon,,774,278,773,20,0,shipped clip predates the kerb step-up / stopped-ego fixes
+test,child_chase_game,anomaly,14,town10hd_road5,ClearNight,,774,225,773,20,0,shipped clip predates the kerb step-up / stopped-ego fixes
+test,child_chase_game,nominal,13,town05_road24,FoggyNoon,,774,-1,-1,20,0,
+test,child_running_from_guardian,anomaly,10,town10hd_road5,CloudySunset,,911,376,493,20,0,
+test,child_running_from_guardian,anomaly,11,town01_road1,WetCloudyNoon,,986,420,525,20,0,
+test,child_running_from_guardian,anomaly,14,town05_road24,CloudyNoon,,1154,618,678,20,0,
+test,child_running_from_guardian,nominal,14,town05_road24,ClearNight,,1154,-1,-1,20,0,
+test,crowd_chaos,anomaly,10,town10hd_road5,HardRainSunset,,845,373,844,20,0,
+test,crowd_chaos,anomaly,11,town01_road1,WetNoon,,926,411,925,20,0,
+test,crowd_chaos,anomaly,12,town02_road7,WetCloudyNoon,,1039,564,1038,20,0,
+test,crowd_chaos,nominal,10,town10hd_road5,HardRainSunset,,845,-1,-1,20,0,
+test,cyclist_bag_abandonment,anomaly,11,town01_road1,SoftRainNoon,,925,485,924,20,0,shipped clip used the drop timing from before the drop-gating fix (no flag restores it)
+test,cyclist_bag_abandonment,anomaly,12,town02_road7,SoftRainNight,,1038,678,1037,20,0,shipped clip used the drop timing from before the drop-gating fix (no flag restores it)
+test,cyclist_bag_abandonment,anomaly,13,town03_road3,SoftRainNoon,,851,321,850,20,0,
+test,cyclist_bag_abandonment,nominal,11,town01_road1,SoftRainNoon,,925,-1,-1,20,0,shipped clip used the drop timing from before the drop-gating fix (no flag restores it)
+test,cyclist_hazard,anomaly,12,town02_road7,HardRainSunset,,1015,466,1014,20,0,
+test,cyclist_hazard,anomaly,13,town03_road3,WetNight,,751,196,750,20,0,
+test,cyclist_hazard,anomaly,14,town05_road24,SoftRainNoon,,835,289,834,20,0,
+test,cyclist_hazard,nominal,12,town02_road7,HardRainSunset,,1015,-1,-1,20,0,
+test,multi_scene,anomaly,10,town10hd_road5,ClearNoon,,1060,318,1059,20,0,shipped clip predates component spacing (_space_out); label renamed from person_being_carried -> kid_occlusion -> child_abduction (component)
+test,multi_scene,anomaly,13,town03_road3,CloudyNoon,,1013,278,1012,20,0,shipped clip predates component spacing (_space_out); label renamed from person_being_carried -> kid_occlusion -> child_abduction (component)
+test,multi_scene,anomaly,14,town05_road24,HardRainSunset,,915,320,914,20,0,shipped clip predates component spacing (_space_out)
+test,multi_scene,nominal,13,town03_road3,CloudyNoon,,1013,-1,-1,20,0,shipped clip predates component spacing (_space_out); label renamed from person_being_carried -> kid_occlusion -> child_abduction (component)
+test,object_drop,anomaly,10,town10hd_road5,HardRainNoon,,957,391,956,20,0,
+test,object_drop,anomaly,11,town01_road1,ClearNoon,,956,391,955,20,0,
+test,object_drop,anomaly,14,town05_road24,HardRainSunset,,874,292,873,20,0,
+test,object_drop,nominal,14,town05_road24,HardRainSunset,,874,-1,-1,20,0,
+test,person_being_carried,anomaly,10,town10hd_road5,MidRainyNoon,,870,374,869,20,0,
+test,person_being_carried,anomaly,11,town01_road1,CloudyNoon,,881,377,880,20,0,
+test,person_being_carried,anomaly,14,town05_road24,ClearNoon,,791,313,790,20,0,
+test,person_being_carried,nominal,14,town05_road24,ClearNoon,,791,-1,-1,20,0,
+test,police_chase,anomaly,11,town01_road1,WetNight,,858,393,857,20,0,
+test,police_chase,anomaly,12,town02_road7,CloudySunset,,945,457,944,20,0,
+test,police_chase,anomaly,13,town03_road3,HardRainSunset,,682,235,681,20,0,
+test,police_chase,nominal,11,town01_road1,WetNight,,858,-1,-1,20,0,
+test,unattended_bag,anomaly,12,town02_road7,ClearNoon,--drop-earlier 0,842,348,841,20,0,
+test,unattended_bag,anomaly,13,town03_road3,SoftRainNoon,--drop-earlier 0,854,361,853,20,0,
+test,unattended_bag,anomaly,14,town05_road24,WetCloudyNoon,--drop-earlier 0,865,320,864,20,0,
+test,unattended_bag,nominal,12,town02_road7,ClearNoon,--drop-earlier 0,842,-1,-1,20,0,
+test,vehicle_pedestrian_collision,anomaly,10,town10hd_road5,WetNoon,,696,404,695,20,0,shipped clip used the older impact model (no flag restores it)
+test,vehicle_pedestrian_collision,anomaly,13,town03_road3,HardRainSunset,,545,310,544,20,0,shipped clip used the older impact model (no flag restores it)
+test,vehicle_pedestrian_collision,anomaly,14,town05_road24,WetNight,,657,304,656,20,0,shipped clip used the older impact model (no flag restores it)
+test,vehicle_pedestrian_collision,nominal,13,town03_road3,HardRainSunset,,545,-1,-1,20,0,shipped clip used the older impact model (no flag restores it)

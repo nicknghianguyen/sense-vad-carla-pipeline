@@ -1,0 +1,17 @@
+{
+  "description": "Non-camera sensors on the ego: 64-channel LiDAR, semantic LiDAR, radar, IMU, GNSS and event sensors (collision, lane invasion, obstacle ahead).",
+  "sensors": [
+    {"name": "lidar", "type": "lidar.ray_cast", "mount": "ego", "transform": {"z": 2.4},
+     "attributes": {"channels": 64, "range": 80, "points_per_second": 1200000, "upper_fov": 10, "lower_fov": -30}},
+    {"name": "lidar_sem", "type": "lidar.ray_cast_semantic", "mount": "ego", "transform": {"z": 2.4},
+     "attributes": {"channels": 32, "range": 60, "points_per_second": 400000}},
+    {"name": "radar", "type": "other.radar", "mount": "ego", "transform": {"x": 2.0, "z": 0.8},
+     "attributes": {"horizontal_fov": 35, "vertical_fov": 10, "range": 80, "points_per_second": 3000}},
+    {"name": "imu", "type": "other.imu", "mount": "ego"},
+    {"name": "gnss", "type": "other.gnss", "mount": "ego"},
+    {"name": "collision", "type": "other.collision", "mount": "ego"},
+    {"name": "lane_invasion", "type": "other.lane_invasion", "mount": "ego"},
+    {"name": "obstacle", "type": "other.obstacle", "mount": "ego", "transform": {"x": 2.0, "z": 1.0},
+     "attributes": {"distance": 25, "hit_radius": 0.5, "only_dynamics": "true"}}
+  ]
+}

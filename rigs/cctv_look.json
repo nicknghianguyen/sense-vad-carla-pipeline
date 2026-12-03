@@ -1,0 +1,9 @@
+{
+  "description": "A second, lower-quality CCTV at the same pose: wide lens with barrel distortion, vignette, chromatic aberration, motion blur and a higher, noisier exposure. Combine with --cam-attr for the main cameras.",
+  "sensors": [
+    {"name": "cctv_cheap", "type": "camera.rgb", "mount": "cctv",
+     "attributes": {"fov": 110, "lens_k": -0.6, "lens_kcube": 0.1, "lens_circle_falloff": 3.0, "lens_circle_multiplier": 1.5,
+                    "chromatic_aberration_intensity": 0.6, "motion_blur_intensity": 0.6, "exposure_compensation": 0.7,
+                    "bloom_intensity": 1.2, "gamma": 2.4}}
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "description": "DVS event camera at the dashcam mount: an mp4 of the events (red = brighter, blue = darker) plus the raw events per frame (npz).",
+  "sensors": [
+    {"name": "ego_dvs", "type": "camera.dvs", "mount": "ego", "format": "npz"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "description": "Extra views: rear and side cameras on the ego, a bird's-eye view above the ego, and a second CCTV 12 m further along the road looking back.",
+  "sensors": [
+    {"name": "ego_rear", "type": "camera.rgb", "mount": "ego", "transform": {"x": -2.0, "z": 1.6, "yaw": 180}},
+    {"name": "ego_left", "type": "camera.rgb", "mount": "ego", "transform": {"x": 0.5, "y": -0.9, "z": 1.5, "yaw": -90}},
+    {"name": "ego_right", "type": "camera.rgb", "mount": "ego", "transform": {"x": 0.5, "y": 0.9, "z": 1.5, "yaw": 90}},
+    {"name": "bev", "type": "camera.rgb", "mount": "ego", "transform": {"z": 35, "pitch": -90}, "attributes": {"fov": 70}},
+    {"name": "cctv2", "type": "camera.rgb", "mount": "cctv", "transform": {"x": 12, "y": 0, "yaw": 160}}
+  ]
+}

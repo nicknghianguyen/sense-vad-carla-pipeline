@@ -1,0 +1,12 @@
+{
+  "description": "Ground-truth cameras at the dashcam mount (no transform = same pose as the ego camera). png = raw lossless frames; video = a viewable mp4.",
+  "sensors": [
+    {"name": "ego_depth", "type": "camera.depth", "mount": "ego", "format": "png"},
+    {"name": "ego_seg", "type": "camera.semantic_segmentation", "mount": "ego", "format": "png"},
+    {"name": "ego_seg_vis", "type": "camera.semantic_segmentation", "mount": "ego", "format": "video"},
+    {"name": "ego_instance", "type": "camera.instance_segmentation", "mount": "ego", "format": "png"},
+    {"name": "ego_normals", "type": "camera.normals", "mount": "ego", "format": "video"},
+    {"name": "ego_flow", "type": "camera.optical_flow", "mount": "ego", "format": "video"},
+    {"name": "cctv_seg", "type": "camera.semantic_segmentation", "mount": "cctv", "format": "png"}
+  ]
+}
