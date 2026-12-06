@@ -1,0 +1,2 @@
+{"tag": "ping", "time_s": 2.75, "usage": {"completion_tokens": 16, "prompt_tokens": 23, "total_tokens": 39, "prompt_tokens_details": {"cached_tokens": 0}}, "messages": [{"role": "user", "content": "Reply with the single word: ready"}], "answer": ""}
+{"tag": "ping", "time_s": 0.81, "usage": {"completion_tokens": 2, "prompt_tokens": 20, "total_tokens": 22, "prompt_tokens_details": {"cached_tokens": 1}}, "messages": [{"role": "user", "content": "Reply with the single word: ready"}], "reasoning": null, "answer": "ready"}

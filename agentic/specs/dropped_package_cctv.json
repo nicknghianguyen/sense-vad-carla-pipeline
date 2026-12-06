@@ -1,0 +1,12 @@
+{
+ "title": "package dropped from a moving bicycle",
+ "anomaly_rules": [
+  "A cyclist rides along the road and a box or bag falls from the bike onto the road or kerb, and the cyclist does not stop",
+  "The object stays where it fell until the end of the clip",
+  "The fall must be visible to the pole camera"
+ ],
+ "nominal_rules": ["The cyclist rides past with the object kept on the bike"],
+ "camera": "cctv",
+ "constraints": {"time_of_day": "day", "allow_street": true, "max_people": 3, "seeds": [0]},
+ "num_ideas": 3
+}

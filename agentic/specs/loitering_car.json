@@ -1,0 +1,14 @@
+{
+ "title": "person loitering and circling a parked car",
+ "anomaly_rules": [
+  "One adult walks up to a spot on the sidewalk next to the road and keeps circling or pacing back and forth there for a long time, repeatedly stopping and turning, instead of walking on",
+  "The person must be clearly visible while the suspicious pacing happens",
+  "At least one ordinary pedestrian walks past during the clip"
+ ],
+ "nominal_rules": [
+  "The same adult walks along the sidewalk past the same spot without stopping"
+ ],
+ "camera": "ego",
+ "constraints": {"time_of_day": "day", "allow_street": false, "max_people": 4, "seeds": [0]},
+ "num_ideas": 3
+}
