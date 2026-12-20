@@ -1,0 +1,20 @@
+[ideas] n=3 names=['jaywalking_mid_block_crossing', 'jogger_jaywalking', 'shopping_bag_jaywalker']
+[idea] k=0 name=jaywalking_mid_block_crossing
+[abort] error=LLM request to http://127.0.0.1:8093/v1/chat/completions failed: HTTP Error 400: Bad Request
+{
+ "accepted": false,
+ "error": "LLM request to http://127.0.0.1:8093/v1/chat/completions failed: HTTP Error 400: Bad Request",
+ "stats": {
+  "llm_calls": 3,
+  "static_repairs": 0,
+  "crash_repairs": 0,
+  "renders": 0,
+  "render_s": 0.0,
+  "infra_failures": 0,
+  "rounds": 0,
+  "concept_resets": 0,
+  "audits": 0,
+  "wall_s": 203.4
+ },
+ "run_dir": "runs/jaywalk_0912_r1"
+}

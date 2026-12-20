@@ -1,0 +1,15 @@
+{
+ "title": "jaywalking pedestrian seen by a pole camera",
+ "anomaly_rules": [
+  "An adult pedestrian leaves the sidewalk away from any crosswalk and walks or jogs across the road between the lanes, while cars are driving on the road",
+  "The pedestrian must cross at least one full lane and reach the opposite sidewalk",
+  "The crossing must be clearly visible to the pole (CCTV) camera from the moment the pedestrian steps off the kerb",
+  "Other pedestrians stay on the sidewalk and behave normally"
+ ],
+ "nominal_rules": [
+  "The same pedestrian walks along the sidewalk and never steps into the road"
+ ],
+ "camera": "cctv",
+ "constraints": {"time_of_day": "day", "allow_street": true, "max_people": 4, "seeds": [0]},
+ "num_ideas": 3
+}

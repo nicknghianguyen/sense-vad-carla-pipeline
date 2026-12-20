@@ -1,0 +1,104 @@
+{
+ "task": "street_crossing",
+ "name": "vehicle_pedestrian_collision",
+ "anomaly_story": "A pedestrian crosses the street mid-block; an oncoming car does not stop, hits the pedestrian, who falls and lies in the road.",
+ "nominal_story": "The same pedestrian crosses at the same moment; the car slows down and lets them pass.",
+ "actors": [
+  {
+   "role": "pedestrian",
+   "kind": "adult",
+   "detail": "crosses the road"
+  },
+  {
+   "role": "car",
+   "kind": "car",
+   "detail": "scripted, oncoming lane"
+  }
+ ],
+ "place": "street",
+ "key_moment": "the car reaches the pedestrian",
+ "label_start": "the impact",
+ "label_end": "end of clip",
+ "main_role": "pedestrian",
+ "closest_existing_scene": "vehicle_pedestrian_collision",
+ "kit_tools": [
+  "kit.walk",
+  "kit.Fall",
+  "kit.Idler"
+ ],
+ "rule_coverage": {
+  "A1": "a car hits a crossing pedestrian, who falls"
+ },
+ "feasibility_notes": "no ragdoll: scripted fall; the car brakes kinematically at the impact (no physics contact)",
+ "checks": [
+  {
+   "metric": "in_road_s",
+   "role": "pedestrian",
+   "op": ">=",
+   "value": 2.0,
+   "variant": "anomaly"
+  },
+  {
+   "metric": "max_drop_m",
+   "role": "pedestrian",
+   "op": ">=",
+   "value": 0.6,
+   "variant": "anomaly"
+  },
+  {
+   "metric": "max_drop_m",
+   "role": "pedestrian",
+   "op": "<=",
+   "value": 0.3,
+   "variant": "nominal"
+  }
+ ],
+ "verified": {
+  "carla": "0.9.12",
+  "camera": "cctv",
+  "results": [
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "anomaly",
+    "check": "in_road_s(pedestrian) = 16.18, need >= 2.0",
+    "ok": true
+   },
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "anomaly",
+    "check": "max_drop_m(pedestrian) = 0.92, need >= 0.6",
+    "ok": true
+   },
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "nominal",
+    "check": "max_drop_m(pedestrian) = 0.15, need <= 0.3",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "anomaly",
+    "check": "in_road_s(pedestrian) = 12.48, need >= 2.0",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "anomaly",
+    "check": "max_drop_m(pedestrian) = 0.87, need >= 0.6",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "nominal",
+    "check": "max_drop_m(pedestrian) = 0.87, need <= 0.3",
+    "ok": false
+   }
+  ]
+ }
+}

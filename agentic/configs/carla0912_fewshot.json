@@ -1,0 +1,13 @@
+{
+ "carla_python": "/home/carla2025/anaconda3/envs/sensevad_912/bin/python",
+ "carla_root": "/mnt/newdisk_lokman/CARLA_0.9.12_RSS_clean",
+ "tm_port": 8010,
+ "max_iterations": 3,
+ "max_repairs": 3,
+ "max_ideas": 2,
+ "blueprints_file": "/mnt/newdisk_lokman/Projects/sense-vad-carla-pipeline/agentic/data/blueprints_0.9.12.json",
+ "audit_when_gates_fail": true,
+ "fewshot_holdout": [
+  "jaywalking"
+ ]
+}

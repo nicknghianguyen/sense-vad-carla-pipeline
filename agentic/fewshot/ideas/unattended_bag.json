@@ -1,0 +1,86 @@
+{
+ "task": "unattended_object",
+ "name": "unattended_bag",
+ "anomaly_story": "A pedestrian walks along the sidewalk with a bag, stops, sets the bag down next to the kerb and walks away without it. The bag stays there.",
+ "nominal_story": "The same pedestrian walks the same way and pauses at the same spot, but keeps the bag and walks on with it.",
+ "actors": [
+  {
+   "role": "walker",
+   "kind": "adult",
+   "detail": "carries the bag"
+  },
+  {
+   "role": "bag",
+   "kind": "prop",
+   "detail": "static.prop.travelcase / shoppingbag"
+  }
+ ],
+ "place": "near_sidewalk",
+ "key_moment": "the bag touches the ground and the owner turns away",
+ "label_start": "the bag is put down",
+ "label_end": "end of clip",
+ "main_role": "walker",
+ "closest_existing_scene": "unattended_bag",
+ "kit_tools": [
+  "kit.PropOnHand",
+  "kit.Lower",
+  "kit.Idler",
+  "self.go"
+ ],
+ "rule_coverage": {
+  "A1": "the bag is left on the sidewalk and the owner walks away"
+ },
+ "feasibility_notes": "no bending animation: the bag is lowered while the walker stands",
+ "checks": [
+  {
+   "metric": "final_gap_m",
+   "role": "walker",
+   "other": "bag",
+   "op": ">=",
+   "value": 8.0,
+   "variant": "anomaly"
+  },
+  {
+   "metric": "final_gap_m",
+   "role": "walker",
+   "other": "bag",
+   "op": "<=",
+   "value": 1.5,
+   "variant": "nominal"
+  }
+ ],
+ "verified": {
+  "carla": "0.9.12",
+  "camera": "cctv",
+  "results": [
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "anomaly",
+    "check": "final_gap_m(walker, bag) = 23.99, need >= 8.0",
+    "ok": true
+   },
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "nominal",
+    "check": "final_gap_m(walker, bag) = 0.26, need <= 1.5",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "anomaly",
+    "check": "final_gap_m(walker, bag) = 28.08, need >= 8.0",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "nominal",
+    "check": "final_gap_m(walker, bag) = 0.25, need <= 1.5",
+    "ok": true
+   }
+  ]
+ }
+}

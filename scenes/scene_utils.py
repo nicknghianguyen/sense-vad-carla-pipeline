@@ -281,7 +281,8 @@ class SyncSession:
         print(f'[lights] scaled {self.lights_scaled} traffic lights x{k:.2f}')
         self.tm.set_synchronous_mode(True)
         self.tm.set_random_device_seed(self.args.seed)
-        self.world.set_pedestrians_seed(self.args.seed)
+        if hasattr(self.world, 'set_pedestrians_seed'):     # CARLA >= 0.9.13 (0.9.12: walker AI unseeded)
+            self.world.set_pedestrians_seed(self.args.seed)
         self.world.tick()
         extras.on_enter(self)
         return self
@@ -517,6 +518,19 @@ def pick_weather(world, rng, name):
     return name, w
 
 
+# CARLA < 0.9.13 blueprints have no 'base_type': classify by id (vans / trucks / bikes are not 'car')
+_NOT_CARS = ('sprinter', 'ambulance', 'firetruck', 'carlacola', 'volkswagen.t2', 'cybertruck', 'european_hgv',
+             'fusorosa', 'mitsubishi.fusorosa')
+
+
+def base_type(bp):
+    if bp.has_attribute('base_type'):
+        return bp.get_attribute('base_type').as_str()
+    if bp.has_attribute('number_of_wheels') and bp.get_attribute('number_of_wheels').as_int() == 2:
+        return 'bicycle' if any(k in bp.id for k in ('century', 'omafiets', 'crossbike')) else 'motorcycle'
+    return 'truck' if any(k in bp.id for k in _NOT_CARS) else 'car'
+
+
 def walker_bps(world, age):
     """Walker blueprints filtered by the 'age' attribute ('adult' | 'child'), never by list index."""
     out = [bp for bp in world.get_blueprint_library().filter('walker.pedestrian.*')
@@ -590,7 +604,7 @@ def spawn_background(sess, rng, n_walkers=8, n_vehicles=0, keep_out=None, vehicl
     if n_vehicles:
         bps = [b for b in world.get_blueprint_library().filter(vehicle_filter or extras.arg('bg_vehicle_filter')
                                                                 or 'vehicle.*')
-               if b.get_attribute('number_of_wheels').as_int() == 4 and b.get_attribute('base_type').as_str() == 'car'
+               if b.get_attribute('number_of_wheels').as_int() == 4 and base_type(b) == 'car'
                and 'police' not in b.id]              # a police car would be an unintended anomaly cue
         sps = [p for p in world.get_map().get_spawn_points()
                if outside(p.location) and not (avoid and avoid(p.location))]
@@ -605,6 +619,7 @@ def spawn_background(sess, rng, n_walkers=8, n_vehicles=0, keep_out=None, vehicl
             v = world.try_spawn_actor(rng.choice(bps), sp)
             if v:
                 v.set_autopilot(True, sess.tm.get_port())
-                sess.tm.update_vehicle_lights(v, True)
+                if hasattr(sess.tm, 'update_vehicle_lights'):   # CARLA >= 0.9.13
+                    sess.tm.update_vehicle_lights(v, True)
                 vehicles.append(sess.register(v))
     return walkers, vehicles

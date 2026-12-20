@@ -1,0 +1,56 @@
+[
+ {
+  "source": "jaywalk run 3 (Gemma code)",
+  "symptoms": "no anomaly frames labelled; main_actor_motion_after_trigger: along_m -5 -> -29, across_m stays ~0; scene_status_log stuck in one phase",
+  "code_excerpt": "self.go(self.jogger, -1, 0.0, self.v_jog)\nif s.kerb_dist(loc) > s.road_width + 0.5: ...",
+  "answer": {
+   "route": "code",
+   "diagnosis": "The actor only moved along the road: self.go() follows the sidewalk line whatever d is, so it never crosses and the condition that calls mark_start is never reached.",
+   "instructions": [
+    "update(): replace self.go(...) in the crossing phase by: if self.cross_dir is None: self.cross_dir = s.to_road_at(loc); self.mark_start(i); then kit.walk(self.jogger, self.cross_dir, self.v_jog) while s.kerb_dist(loc) < s.road_width + 2.0",
+    "class: set ALLOW_STREET = True, ONCOMING = 0, CLEAR_OPP_LANE = True"
+   ]
+  },
+  "task": "jaywalking"
+ },
+ {
+  "source": "jaywalk run 4 (Gemma code)",
+  "symptoms": "track check failed: in_road_s(jogger) = 0.0; max speed 0.6 m/s; across_m oscillates around 1 m",
+  "code_excerpt": "if dist_to_kerb > 0:\n    self.go(self.jogger, -1, self.d, v)\nelse:\n    kit.walk(self.jogger, s.to_road_at(loc), v)",
+  "answer": {
+   "route": "code",
+   "diagnosis": "The kerb_dist sign is inverted: kerb_dist is negative on the sidewalk and positive in the road, so the code walks the actor back onto the sidewalk as soon as it reaches the kerb and it dithers there.",
+   "instructions": [
+    "update(): keep walking toward the road while s.kerb_dist(loc) < s.road_width + 2.0 (not while it is <= 0); only switch to walking along the far sidewalk after that"
+   ]
+  },
+  "task": "jaywalking"
+ },
+ {
+  "source": "jaywalk run 5 (Gemma code)",
+  "symptoms": "nominal twin: track check failed in_road_s(jogger) = 6.8 s although the anomaly is fine; the nominal actor walks for the whole clip",
+  "code_excerpt": "else:\n    self.go(self.jogger, -1, self.d, self.v)",
+  "answer": {
+   "route": "code",
+   "diagnosis": "In the nominal twin the actor keeps walking along the sidewalk to the block end and walks straight into the junction.",
+   "instructions": [
+    "update(), nominal branch: compute dirn = s.follow(loc, -1, self.d); once kit.road_ahead(self.jogger, dirn) is True, call kit.stand(self.jogger) for the rest of the clip instead of self.go(...)"
+   ]
+  },
+  "task": "jaywalking"
+ },
+ {
+  "source": "jaywalk run 7 (auditor, CCTV)",
+  "symptoms": "all track checks pass; auditor: actor 'not visible' in most full CCTV frames, only in zooms; cctv at_start dist_m 28.7; the full frames show a building / billboard covering half the image",
+  "code_excerpt": "def cctv_focus(self):\n    return self.start_a - 20.0, self.start_a + 30.0, -2.0, self.site.road_width + 5.0",
+  "answer": {
+   "route": "code",
+   "diagnosis": "The event is right but the pole camera is placed far away and partly occluded because cctv_focus() asks for a 50 m long area, so the camera is set back behind roadside objects.",
+   "instructions": [
+    "cctv_focus(): cover only the event: (a_key - 8.0, a_key + 8.0, -2.0, self.site.road_width + 2.0) where a_key = the along-position where the action happens",
+    "class: try CCTV_FROM = 'hi' (camera beyond the event looking back) if the actor moves toward the ego"
+   ]
+  },
+  "task": "jaywalking"
+ }
+]

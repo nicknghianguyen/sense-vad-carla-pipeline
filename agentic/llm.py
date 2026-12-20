@@ -89,6 +89,7 @@ class ChatLLM:
         self.url, self.model, self.timeout = url, model, timeout
         self.trace_path = Path(trace_path) if trace_path else None
         self.calls = 0
+        self.last_finish = None
 
     def _trace(self, rec):
         if self.trace_path:
@@ -105,12 +106,16 @@ class ChatLLM:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 resp = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors='replace')[:500]
+            raise LLMError(f'LLM request to {self.url} failed: {e} {body}') from e
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             raise LLMError(f'LLM request to {self.url} failed: {e}') from e
+        self.last_finish = resp['choices'][0].get('finish_reason')
         msg = resp['choices'][0]['message']
         text = msg.get('content') or ''
         self.calls += 1
-        self._trace({'tag': tag, 'time_s': round(time.time() - t0, 2), 'usage': resp.get('usage'),
+        self._trace({'tag': tag, 'finish': self.last_finish, 'time_s': round(time.time() - t0, 2), 'usage': resp.get('usage'),
                      'messages': _redact_images(messages), 'reasoning': msg.get('reasoning_content'), 'answer': text})
         return text
 

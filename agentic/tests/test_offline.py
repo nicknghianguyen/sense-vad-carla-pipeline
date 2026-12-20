@@ -69,6 +69,7 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(classify(1, 'Traceback (most recent call last):\nRuntimeError: time-out of 60000ms'),
                          'infra')
         self.assertEqual(classify(0, ''), '')
+        self.assertEqual(classify(2, "python: can't open file 'x.py': [Errno 2] No such file or directory"), 'infra')
 
 
 def fake_clip(clip, variant, n=300, start=100):
@@ -87,7 +88,7 @@ def fake_clip(clip, variant, n=300, start=100):
     (clip / 'labels.json').write_text(json.dumps(L))
     for v in ('ego', 'cctv'):
         (clip / v).mkdir(exist_ok=True)
-        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=20',
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=20',
                         '-frames:v', str(n), '-pix_fmt', 'yuv420p', str(clip / v / 'video.mp4')], check=True)
 
 
@@ -115,7 +116,11 @@ class FakeRenderer:
 IDEA = {'name': 'loitering_car', 'anomaly_story': 'a person paces next to a parked car',
         'nominal_story': 'the person walks past', 'main_role': 'loiterer',
         'actors': [{'role': 'loiterer', 'kind': 'adult'}, {'role': 'passerby', 'kind': 'adult'}],
-        'closest_existing_scene': 'scene_template'}
+        'closest_existing_scene': 'scene_template',
+        'checks': [{'metric': 'max_along_m', 'role': 'loiterer', 'op': '<=', 'value': 3.0, 'variant': 'anomaly'},
+                   {'metric': 'visible_s', 'role': 'loiterer', 'op': '>', 'value': 3.0, 'variant': 'anomaly'},
+                   {'metric': 'max_speed', 'role': 'loiterer', 'op': '<', 'value': 2.0, 'variant': 'nominal'}]}
+DESCRIBE = json.dumps({'images': [{'id': k + 1, 'where': 'sidewalk', 'doing': 'pacing'} for k in range(40)]})
 AUDIT = lambda verdict, s: json.dumps({'frame_notes': ['ok'], 'scores': {k: s for k in (
     'rule_compliance', 'anomaly_visible', 'realism', 'label_alignment')}, 'issues': [], 'verdict': verdict,
     'nominal_clean': True, 'summary': verdict})
@@ -131,6 +136,8 @@ class TestLoop(unittest.TestCase):
             'synth': f'```python\n{bad}```',
             'repair_static': f'```python\n{good}```',
             'repair_code': f'```python\n{good}```',
+            'describe': DESCRIBE,
+            'twin': json.dumps({'nominal_clean': True, 'reason': 'stays on the sidewalk'}),
             'audit': [AUDIT('fail', 2), AUDIT('pass', 4), AUDIT('pass', 4)],
             'feedback': json.dumps({'route': 'code', 'diagnosis': 'pacing too short',
                                     'instructions': ['randomize(): draw 3-4 stops instead of 2-3']}),
@@ -149,12 +156,41 @@ class TestLoop(unittest.TestCase):
             acc = Path(td) / 'accepted'
             self.assertTrue((acc / 'loitering_car.py').exists())
             self.assertTrue((acc / 'loitering_car' / 'nominal_000' / 'labels.json').exists())
-            # the auditor got images, captioned with visibility
-            audit_msg = [m for t, m in llm.log if t.startswith('audit')][0][1]['content']
-            self.assertTrue(any(p['type'] == 'image_url' for p in audit_msg))
-            self.assertTrue(any('loiterer in view' in p.get('text', '') for p in audit_msg))
+            # blind stage: images (full + zoom) with neutral captions, no story
+            desc_msg = [m for t, m in llm.log if t.startswith('describe')][0][1]['content']
+            self.assertGreaterEqual(sum(p['type'] == 'image_url' for p in desc_msg), 8)
+            self.assertFalse(any('pace' in p.get('text', '') or 'anomaly' in p.get('text', '') for p in desc_msg))
+            self.assertTrue(any('zoom' in p.get('text', '') for p in desc_msg))
+            # judge stage: the observer's notes + captions with visibility + check results
+            judge = [m for t, m in llm.log if t.startswith('audit')][0][1]['content']
+            self.assertIn('loiterer in view', judge)
+            self.assertIn('PASS: max_along_m(loiterer)', judge)
             ev = [json.loads(x)['event'] for x in (Path(td) / 'events.jsonl').read_text().splitlines()]
             self.assertEqual(ev[-1], 'accepted')
+
+    def test_creator_rejects_bad_checks(self):
+        from agentic.agents import SceneCreator
+        bad = dict(IDEA, checks=[{'metric': 'crossed_street', 'role': 'loiterer', 'op': '>=', 'value': 1}])
+        llm = ScriptedLLM({'creator': [json.dumps({'ideas': [bad]}), json.dumps({'ideas': [IDEA]})]})
+        ideas = SceneCreator(llm, Config()).propose(Spec(title='t', anomaly_rules=['x']))
+        self.assertEqual(llm.calls, 2)                               # re-asked, not silently dropped
+        self.assertEqual(len(ideas[0]['checks']), 3)
+        self.assertIn('unknown metric', llm.log[1][1][-1]['content'])
+
+    def test_failed_check_rejects(self):
+        good = template_as('loitering_car')
+        idea = dict(IDEA, checks=[{'metric': 'max_across_m', 'role': 'loiterer', 'op': '>=', 'value': 6.0},
+                                  {'metric': 'max_speed', 'role': 'loiterer', 'op': '<', 'value': 2.0, 'variant': 'nominal'}])
+        llm = ScriptedLLM({'creator': json.dumps({'ideas': [idea]}), 'synth': f'```python\n{good}```',
+                           'repair_code': f'```python\n{good}```', 'describe': DESCRIBE,
+                           'audit': AUDIT('pass', 5)})               # the VLM says pass, the tracks say no
+        cfg = Config(frames_per_clip=3, max_iterations=1, audit_when_gates_fail=True, max_ideas=1)
+        with tempfile.TemporaryDirectory() as td:
+            res = Run(Spec(title='t', anomaly_rules=['x'], camera='cctv'), cfg, llm, out_dir=td,
+                      renderer=FakeRenderer(), log=lambda *_: None).run()
+            self.assertFalse(res['accepted'])
+            a = json.loads((Path(td) / 'idea_0' / 'round_0' / 'audit.json').read_text())
+            self.assertEqual(a['verdict'], 'fail')
 
     def test_evidence(self):
         with tempfile.TemporaryDirectory() as td:
@@ -171,3 +207,53 @@ class TestLoop(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestFewShot(unittest.TestCase):
+    def test_snippet_apis_exist(self):
+        """Every kit.* / su.* / site (s.*) name used in a snippet exists: the examples must not teach invented APIs."""
+        import re
+        kit_names, su_names = K.module_names('kit'), K.module_names('scene_utils')
+        site = K.class_members('kit', 'SidewalkSite', 'MirroredSite', 'ShiftedSite')
+        for p in sorted((K.FEWSHOT / 'snippets').glob('*.md')):
+            code = p.read_text().split('```python', 1)[1]
+            for mod, name in re.findall(r'\b(kit|su|s)\.(\w+)', code):
+                ok = {'kit': kit_names, 'su': su_names, 's': site}[mod]
+                self.assertIn(name, ok, f'{p.name}: {mod}.{name}')
+
+    def test_selection_and_holdout(self):
+        names = [n for n, _, _ in K.snippets('a pedestrian crosses the road')]
+        self.assertIn('cross_road', names)
+        self.assertIn('stop_at_block_end', names)                    # always-on, never cut by the cap
+        self.assertNotIn('cross_road', [n for n, _, _ in K.snippets('crosses the road', holdout=['cross_road'])])
+        self.assertNotIn('carry_and_put_down_prop', [n for n, _, _ in K.snippets('he leaves the sidewalk')])
+        self.assertEqual(K.feedback_examples(['jaywalking']), [])
+
+    def test_verify_scene_passes_checker(self):
+        src = (K.FEWSHOT / 'verify' / 'snippet_cross_check.py').read_text()
+        self.assertEqual(codecheck.check(src, 'snippet_cross_check'), [])
+
+    def test_prompts_carry_examples(self):
+        from agentic.agents import SceneSynthesizer
+        idea = dict(IDEA, anomaly_story='a pedestrian crosses the road mid-block')
+        spec = Spec(title='t', anomaly_rules=['x'])
+        on = SceneSynthesizer(None, Config())._base(spec, idea)[-1]['content']
+        off = SceneSynthesizer(None, Config(use_fewshot=False))._base(spec, idea)[-1]['content']
+        self.assertIn('Verified patterns', on)
+        self.assertNotIn('Verified patterns', off)
+
+    def test_idea_examples_valid_and_verified(self):
+        """Creator examples pass the creator's own validation and every check passed on a render (except recorded
+        known defects)."""
+        from agentic.agents import SceneCreator
+        ex = K.idea_examples()
+        self.assertGreaterEqual(len(ex), 3)
+        llm = ScriptedLLM({'creator': json.dumps({'ideas': ex})})
+        self.assertEqual(len(SceneCreator(llm, Config()).propose(Spec(title='t', anomaly_rules=['x']))), len(ex))
+        self.assertEqual(llm.calls, 1)                              # accepted first time
+        self.assertNotIn('verified', json.dumps(ex))                # stripped from the prompt
+        for p in (K.FEWSHOT / 'ideas').glob('*.json'):
+            res = json.loads(p.read_text())['verified']['results']
+            self.assertGreaterEqual(sum(r['ok'] for r in res) / len(res), 0.8, p.name)
+        self.assertEqual(len(K.idea_examples(['street_crossing'])), len(ex) - 1)
+

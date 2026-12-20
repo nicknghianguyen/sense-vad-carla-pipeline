@@ -31,10 +31,15 @@ class Config:
     llm_timeout_s: float = 900.0
     auditor_url: str = ''            # empty = llm_url (lets a different VLM audit, e.g. for a cross-model ablation)
     creator: AgentCfg = field(default_factory=lambda: AgentCfg(0.8, 4096))
-    synthesizer: AgentCfg = field(default_factory=lambda: AgentCfg(0.2, 8192))
+    synthesizer: AgentCfg = field(default_factory=lambda: AgentCfg(0.2, 6144))
     auditor: AgentCfg = field(default_factory=lambda: AgentCfg(0.0, 2048))
     feedback: AgentCfg = field(default_factory=lambda: AgentCfg(0.2, 2048))
-    json_retries: int = 2            # re-ask when an answer is not valid JSON / has no code block
+    json_retries: int = 2
+    use_fewshot: bool = True         # verified examples in the creator / synthesizer / feedback prompts (agentic/fewshot)
+    fewshot_holdout: list = field(default_factory=list)   # names / tasks to leave out (e.g. the task under test)
+    generation_revision: int = 1     # 2: typed API notes and goal-specific motion guidance; 3: + trigger/space notes
+    required_checks: list = field(default_factory=list)  # evaluator-owned; $main resolves to the main actor
+    blueprints_file: str = ''        # JSON {"ids": [...]} dumped from the server: blueprint ids are checked statically            # re-ask when an answer is not valid JSON / has no code block
 
     # CARLA side
     carla_python: str = sys.executable
@@ -55,15 +60,19 @@ class Config:
     frames_per_clip: int = 6
     frame_width: int = 640
     nominal_frames: int = 3          # frames of the nominal twin (same instants) shown to check it stays normal
+    zoom_strip_s: float = 0.0        # >0: each zoom is a 3-panel strip (t, t+x, t+2x) of one crop, to show motion
+    observer_motion: bool = False    # blind observer told how to read strips and asked for moving/stationary
 
     # acceptance gates (programmatic; the auditor must also pass the clip)
     min_visible_s: float = 3.0       # main actor inside the requested camera's view for at least this long
     min_audit_score: float = 3.0     # mean of the auditor's 0-5 scores
+    cctv_max_dist_m: float = 60.0    # the main actor counts as in the CCTV view only nearer than this (iteration 3: 40)
 
     # ablation switches (all on = the full system)
     use_static_check: bool = True    # off: generated code goes straight to CARLA
     use_auditor: bool = True         # off: accept on the programmatic gates alone
     use_feedback_agent: bool = True  # off: the auditor's issues go to the synthesizer verbatim
+    blind_audit: bool = True         # off: one primed audit call that sees the intended story (ablation)
     audit_when_gates_fail: bool = False  # off: skip the VLM call when the numbers already show a failure
 
     def agent(self, role):

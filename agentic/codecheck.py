@@ -28,7 +28,10 @@ def _attr_chain(node):
     return None
 
 
-def check(src, expect_name=None):
+BP_PREFIXES = ('static.prop.', 'walker.pedestrian.', 'vehicle.')
+
+
+def check(src, expect_name=None, blueprints=None):
     try:
         tree = ast.parse(src)
     except SyntaxError as e:
@@ -52,6 +55,15 @@ def check(src, expect_name=None):
         elif isinstance(n, ast.Attribute) and n.attr.startswith('__') and n.attr not in ('__init__',):
             errs.append(f'line {n.lineno}: dunder attribute access ({n.attr}) is not allowed')
 
+    if blueprints:
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith(BP_PREFIXES) \
+                    and '*' not in n.value and n.value not in blueprints:
+                near = sorted(b for b in blueprints if b.startswith(n.value.rsplit('.', 1)[0] + '.'))
+                hint = [b for b in near if n.value.rsplit('.', 1)[-1].replace('_', '')[:4] in b.replace('_', '')][:5]
+                errs.append(f"line {n.lineno}: blueprint '{n.value}' does not exist on this server"
+                            + (f"; did you mean {hint}?" if hint else ''))
+
     kit_alias = next((k for k, v in aliases.items() if v == 'kit'), None)
     su_alias = next((k for k, v in aliases.items() if v == 'scene_utils'), None)
     if not kit_alias:
@@ -60,6 +72,23 @@ def check(src, expect_name=None):
     # module-level helpers must exist
     kit_names, su_names = K.module_names('kit'), K.module_names('scene_utils')
     for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute):
+            chain = _attr_chain(n)
+            if chain and chain[-2:] == ['BlueprintLibrary', 'Blueprint']:
+                errs.append(f'line {n.lineno}: BlueprintLibrary.Blueprint does not exist; find(id) returns an ActorBlueprint')
+            if (n.attr == 'rotation' and isinstance(n.value, ast.Call) and
+                    isinstance(n.value.func, ast.Attribute) and n.value.func.attr in ('axis_at', 'to_road_at')):
+                errs.append(f'line {n.lineno}: {n.value.func.attr}() returns Vector3D, not Transform; use carla.Rotation(yaw=kit.yaw_of(vector))')
+        if (su_alias and isinstance(n, ast.Call) and _attr_chain(n.func) == [su_alias, 'unit2d']
+                and any(isinstance(x, (ast.BinOp, ast.Constant, ast.UnaryOp)) or
+                        (isinstance(x, ast.Attribute) and x.attr in ('x', 'y', 'z')) for x in n.args)):
+            # iteration 3: su.unit2d(dx, dy) crashed three render attempts in a row ('float' has no attribute 'x')
+            errs.append(f'line {n.lineno}: {su_alias}.unit2d(src, dst) takes two carla.Location objects and returns the '
+                        f'unit vector from src to dst; it does not take dx, dy numbers')
+        if (isinstance(n, ast.Call) and _attr_chain(n.func) in ([kit_alias, 'walk'], [su_alias, 'walk'])
+                and len(n.args) >= 2 and isinstance(n.args[1], ast.Constant)):
+            errs.append(f'line {n.lineno}: walk(walker, direction, speed) needs a carla.Vector3D direction '
+                        f'(e.g. s.to_road_at(loc)), not {n.args[1].value!r}')
         if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
             if n.value.id == kit_alias and n.attr not in kit_names:
                 errs.append(f'line {n.lineno}: kit.{n.attr} does not exist')

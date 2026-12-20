@@ -289,7 +289,7 @@ def main():
     weather, weather_p = su.pick_weather(world, rng, args.weather)
     # mixed fleet: every AV (ego included) gets its own random car model + colour
     car_pool = sorted([b.id for b in lib.filter('vehicle.*')
-                       if b.get_attribute('base_type').as_str() == 'car'
+                       if su.base_type(b) == 'car'
                        and b.get_attribute('number_of_wheels').as_int() == 4
                        and 'police' not in b.id], key=str)     # police cars would add an unintended cue
     looks = [(rng.choice(car_pool), '%d,%d,%d' % (rng.randint(10, 245), rng.randint(10, 245), rng.randint(10, 245)))

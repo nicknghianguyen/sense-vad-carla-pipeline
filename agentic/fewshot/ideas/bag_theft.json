@@ -1,0 +1,133 @@
+{
+ "task": "theft",
+ "name": "bag_theft",
+ "anomaly_story": "A pedestrian walks with a bag; a second person walking behind breaks into a sprint, snatches the bag and runs off; the victim freezes for a moment, then chases.",
+ "nominal_story": "The same two people walk the same way; the second one simply overtakes at a brisk walk without contact.",
+ "actors": [
+  {
+   "role": "victim",
+   "kind": "adult",
+   "detail": "carries the bag"
+  },
+  {
+   "role": "thief",
+   "kind": "adult",
+   "detail": "walks behind, then sprints"
+  },
+  {
+   "role": "bag",
+   "kind": "prop",
+   "detail": "static.prop.briefcase"
+  }
+ ],
+ "place": "near_sidewalk",
+ "key_moment": "the thief grabs the bag",
+ "label_start": "the thief starts sprinting",
+ "label_end": "end of clip",
+ "main_role": "thief",
+ "closest_existing_scene": "bag_theft",
+ "kit_tools": [
+  "kit.PropOnHand",
+  "kit.walk",
+  "kit.road_ahead",
+  "kit.Idler"
+ ],
+ "rule_coverage": {
+  "A1": "the bag changes hands by force and the thief runs away"
+ },
+ "feasibility_notes": "no arm animation: the bag jumps to the thief's hand when they are within 0.9 m",
+ "checks": [
+  {
+   "metric": "final_gap_m",
+   "role": "thief",
+   "other": "bag",
+   "op": "<=",
+   "value": 1.5,
+   "variant": "anomaly"
+  },
+  {
+   "metric": "max_speed",
+   "role": "thief",
+   "op": ">=",
+   "value": 3.0,
+   "variant": "anomaly"
+  },
+  {
+   "metric": "final_gap_m",
+   "role": "victim",
+   "other": "bag",
+   "op": "<=",
+   "value": 1.5,
+   "variant": "nominal"
+  },
+  {
+   "metric": "max_speed",
+   "role": "thief",
+   "op": "<=",
+   "value": 2.0,
+   "variant": "nominal"
+  }
+ ],
+ "verified": {
+  "carla": "0.9.12",
+  "camera": "cctv",
+  "results": [
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "anomaly",
+    "check": "final_gap_m(thief, bag) = 0.28, need <= 1.5",
+    "ok": true
+   },
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "anomaly",
+    "check": "max_speed(thief) = 4.24, need >= 3.0",
+    "ok": true
+   },
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "nominal",
+    "check": "final_gap_m(victim, bag) = 0.25, need <= 1.5",
+    "ok": true
+   },
+   {
+    "seed": 0,
+    "site": "town10hd_road5",
+    "variant": "nominal",
+    "check": "max_speed(thief) = 1.41, need <= 2.0",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "anomaly",
+    "check": "final_gap_m(thief, bag) = 0.27, need <= 1.5",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "anomaly",
+    "check": "max_speed(thief) = 4.03, need >= 3.0",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "nominal",
+    "check": "final_gap_m(victim, bag) = 0.26, need <= 1.5",
+    "ok": true
+   },
+   {
+    "seed": 2,
+    "site": "town02_road7",
+    "variant": "nominal",
+    "check": "max_speed(thief) = 1.45, need <= 2.0",
+    "ok": true
+   }
+  ]
+ }
+}

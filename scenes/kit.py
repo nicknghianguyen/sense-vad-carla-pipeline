@@ -25,6 +25,7 @@ Sources the helpers were lifted from (phase-1 notebooks, not included):
   fall ....................... replaces carla.WalkerBoneControl (removed in 0.9.16) used by car-person/*, single-ped/ped
 """
 
+import inspect
 import math
 import random
 import sys
@@ -312,7 +313,7 @@ class SubCtx:
 
 def car_pool(world):
     return sorted(b.id for b in world.get_blueprint_library().filter('vehicle.*')
-                  if b.get_attribute('base_type').as_str() == 'car'
+                  if su.base_type(b) == 'car'
                   and b.get_attribute('number_of_wheels').as_int() == 4 and 'police' not in b.id)
 
 
@@ -375,8 +376,9 @@ class EgoCar:
 
     def start(self):
         """Call after one world.tick(): the actor location is (0,0,0) before that."""
+        kw = {'map_inst': self.ctx.cmap} if 'map_inst' in inspect.signature(BasicAgent.__init__).parameters else {}
         self.agent = BasicAgent(self.actor, target_speed=self.kmh, opt_dict={'dt': self.ctx.args.sim_dt},
-                                map_inst=self.ctx.cmap)
+                                **kw)                   # map_inst: CARLA >= 0.9.13 agents
         self.agent.follow_speed_limits(False)
         self.agent.set_destination(self.leave_loc)      # one route through the site; speed does the rest
         self._init_route()
@@ -397,7 +399,8 @@ class EgoCar:
     # ── route-based timing (phase 2): distances are measured along the ego's own planned route, which is
     # correct across junctions (the site frame's along-coordinate is not, e.g. Town01 road 1 starts at a junction)
     def _init_route(self):
-        plan = list(self.agent.get_local_planner().get_plan())
+        lp = self.agent.get_local_planner()
+        plan = list(lp.get_plan() if hasattr(lp, 'get_plan') else lp._waypoints_queue)   # 0.9.12: no get_plan()
         self.route = [wp.transform.location for wp, _ in plan] or [self.actor.get_location()]
         self.cum = [0.0]
         for p0, p1 in zip(self.route, self.route[1:]):
@@ -1222,7 +1225,8 @@ def spawn_oncoming(ctx, n):
             if v is not None:
                 ctx.sess.register(v)
                 v.set_autopilot(True, ctx.sess.tm.get_port())
-                ctx.sess.tm.update_vehicle_lights(v, True)
+                if hasattr(ctx.sess.tm, 'update_vehicle_lights'):   # CARLA >= 0.9.13
+                    ctx.sess.tm.update_vehicle_lights(v, True)
                 out.append(v)
         a += rng.uniform(14.0, 24.0)
     return out
@@ -1237,6 +1241,7 @@ def run(SceneCls):
     ap.add_argument('--mirror', default='auto', choices=['auto', '0', '1'],
                     help='1 = people move away from the ego instead of toward it (auto = from the seed)')
     ap.add_argument('--bg-walkers', type=int, default=8)
+    ap.add_argument('--actor-manifest', action='store_true', help='Record tracked actor blueprint types for semantic checks; observation only')
     ap.add_argument('--bg-vehicles', type=int, default=12, help='TM cars spawned near the site')
     ap.add_argument('--oncoming', type=int, default=-1,
                     help='TM cars placed in the oncoming lane of the site road (-1 = scene default)')
@@ -1300,6 +1305,7 @@ def run(SceneCls):
     with su.SyncSession(client, world, args) as sess:
         ctx.sess = sess
         scene.setup()
+        actor_manifest = {role: actor.type_id for role, actor in scene.tracked} if args.actor_manifest else None
         ego = EgoCar(ctx, stop_back=SceneCls.STOP_BACK)
         start_loc = ego.actor.get_location()
 
@@ -1391,5 +1397,7 @@ def run(SceneCls):
         'description': scene.DESCRIPTION[args.variant],
         'track_format': '[role, x, y, z, speed_mps] per tracked actor', **scene.meta(),
     }
+    if actor_manifest is not None:
+        meta['actor_types'] = actor_manifest
     p = su.write_labels(out_dir, meta, n, start, end, tracks)
     print(f'[{SceneCls.NAME}] wrote {n} frames, anomaly={start}-{end}, labels -> {p}')

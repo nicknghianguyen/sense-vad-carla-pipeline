@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .config import SCENES
 
-INFRA_PATTERNS = ('time-out', 'timeout', 'waiting for the simulator', 'VK_ERROR_DEVICE_LOST', 'Connection refused',
+INFRA_PATTERNS = ("can't open file", 'No module named', 'time-out', 'timeout', 'waiting for the simulator', 'VK_ERROR_DEVICE_LOST', 'Connection refused',
                   'rpc::rpc_error', 'Segmentation fault', 'core dumped')
 
 
@@ -48,7 +48,7 @@ def classify(returncode, log):
 
 
 def render(cfg, script, seed, variant, view, out_root, extra_args=(), log_dir=None):
-    script, out_root = Path(script), Path(out_root)
+    script, out_root = Path(script).resolve(), Path(out_root).resolve()   # the scene runs with cwd=scenes/
     cmd = [cfg.carla_python, str(script), '--seed', str(seed), '--variant', variant, '--view', view,
            '--frames', 'none', '--no-display', '--out', str(out_root), '--host', cfg.host, '--port', str(cfg.port),
            '--tm-port', str(cfg.tm_port)] + list(cfg.extra_render_args) + list(extra_args)
@@ -83,6 +83,15 @@ def render(cfg, script, seed, variant, view, out_root, extra_args=(), log_dir=No
     return res
 
 
+def status_lines(log_path, n=12):
+    """The scene's own progress lines (kit.run prints update()'s status string every 256 frames)."""
+    try:
+        lines = Path(log_path).read_text().splitlines()
+    except (OSError, TypeError):
+        return []
+    return [ln.strip() for ln in lines if re.match(r'\s*frame \d+/\d+', ln)][-n:]
+
+
 def _name_from(script):
     from .codecheck import scene_name
     return scene_name(Path(script).read_text()) or Path(script).stem
@@ -96,6 +105,13 @@ def trim(cfg, out_root, frames=None):
     p = subprocess.run([cfg.carla_python, str(SCENES / 'trim_start.py'), str(out_root), '--frames', str(n),
                         '--jobs', '2'], cwd=str(SCENES), stdin=subprocess.DEVNULL, capture_output=True, text=True)
     return p.returncode == 0 and 'problems=0' in p.stdout
+
+
+def probe(cfg, clip):
+    """road_probe.py on a finished, trimmed clip (needs the server with the same map loaded: right after render)."""
+    p = subprocess.run([cfg.carla_python, str(Path(__file__).with_name('road_probe.py')), str(clip), '--host', cfg.host,
+                        '--port', str(cfg.port)], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return p.returncode == 0
 
 
 def stuck_report(cfg, out_root):

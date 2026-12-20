@@ -100,7 +100,7 @@ def main():
     first_dir = rng.choice([-1, 1])                 # which end the first runner heads to
     kids = rng.sample(su.walker_bps(world, 'child'), 2)
     weather, weather_p = su.pick_weather(world, rng, args.weather)
-    ego_pool = sorted(b.id for b in lib.filter('vehicle.*') if b.get_attribute('base_type').as_str() == 'car'
+    ego_pool = sorted(b.id for b in lib.filter('vehicle.*') if su.base_type(b) == 'car'
                       and b.get_attribute('number_of_wheels').as_int() == 4 and 'police' not in b.id)
     ego_model = rng.choice(ego_pool)
     ego_color = '%d,%d,%d' % (rng.randint(10, 245), rng.randint(10, 245), rng.randint(10, 245))

@@ -6,6 +6,7 @@
 """
 import ast
 import re
+from pathlib import Path
 from functools import lru_cache
 
 from .config import REPO, SCENES
@@ -46,6 +47,21 @@ def example_source(name):
     if name not in kit_scenes():
         name = 'scene_template'
     return name, (SCENES / f'{name}.py').read_text()
+
+
+@lru_cache()
+def blueprints(path):
+    """Blueprint ids available on the server (from a dump like agentic/data/blueprints_0.9.12.json); None = unknown."""
+    import json
+    from pathlib import Path
+    if not path or not Path(path).exists():
+        return None
+    return frozenset(json.loads(Path(path).read_text())['ids'])
+
+
+def prop_list(path):
+    ids = blueprints(path)
+    return ', '.join(sorted(i[len('static.prop.'):] for i in ids if i.startswith('static.prop.'))) if ids else ''
 
 
 @lru_cache()
@@ -91,3 +107,53 @@ def class_members(mod, *classes):
                         and isinstance(x.ctx, ast.Store):
                     names.add(x.attr)
     return frozenset(names)
+
+
+# ── few-shot library (agentic/fewshot): verified material only; see agentic/fewshot/README.md ──
+
+FEWSHOT = Path(__file__).resolve().parent / 'fewshot'
+
+
+def _held(item_names, holdout):
+    return any(h and h.lower() in {str(n).lower() for n in item_names if n} for h in holdout or ())
+
+
+def snippets(text, holdout=(), max_topical=3):
+    """Code patterns: every always-on one (keywords '*') plus up to max_topical whose keywords occur in `text`
+    (the idea + spec) as whole words, most hits first."""
+    always, topical, low = [], [], text.lower()
+    for p in sorted((FEWSHOT / 'snippets').glob('*.md')):
+        head, body = p.read_text().split('```python', 1)
+        meta = dict(ln.split(':', 1) for ln in head.strip().splitlines() if ':' in ln)
+        kws = [k.strip().lower() for k in meta.get('keywords', '').split(',') if k.strip()]
+        if _held([p.stem, meta.get('task', '').strip()], holdout):
+            continue
+        item = (p.stem, meta.get('title', '').strip(), '```python' + body.strip())
+        if kws == ['*']:
+            always.append(item)
+            continue
+        hits = sum(1 for k in kws if re.search(r'\b' + re.escape(k) + r's?\b', low))
+        if hits:
+            topical.append((-hits, item))
+    topical.sort(key=lambda x: x[0])
+    return [it for _, it in topical[:max_topical]] + always
+
+
+def idea_examples(holdout=()):
+    import json
+    ex = []
+    for p in sorted((FEWSHOT / 'ideas').glob('*.json')):
+        d = json.loads(p.read_text())
+        if not _held([d.get('name'), p.stem, d.get('task')], holdout):
+            d.pop('verified', None)
+            d.pop('task', None)
+            ex.append(d)
+    return ex
+
+
+def feedback_examples(holdout=()):
+    import json
+    p = FEWSHOT / 'feedback.json'
+    if not p.exists():
+        return []
+    return [e for e in json.loads(p.read_text()) if not _held([e.get('task'), e.get('source')], holdout)]
