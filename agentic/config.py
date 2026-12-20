@@ -62,6 +62,7 @@ class Config:
     nominal_frames: int = 3          # frames of the nominal twin (same instants) shown to check it stays normal
     zoom_strip_s: float = 0.0        # >0: each zoom is a 3-panel strip (t, t+x, t+2x) of one crop, to show motion
     observer_motion: bool = False    # blind observer told how to read strips and asked for moving/stationary
+    judge_uses_checks: bool = False  # judge told the measured track checks decide motion/timing rules (iteration 4)
 
     # acceptance gates (programmatic; the auditor must also pass the clip)
     min_visible_s: float = 3.0       # main actor inside the requested camera's view for at least this long

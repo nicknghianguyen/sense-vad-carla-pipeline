@@ -126,10 +126,6 @@ class TestRevisionIsolation(unittest.TestCase):
         self.assertIn('t=None until the TRIGGER', motion_notes(S(), 3))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestObserverMotion(unittest.TestCase):
     def run_describe(self, motion):
         from agentic import agents
@@ -183,3 +179,76 @@ class S(kit.Scene):
     def test_valid_calls_pass(self):
         self.assertFalse(self.errs('d = su.unit2d(self.a.get_location(), self.b)'))
         self.assertFalse(self.errs('kit.walk(self.ped, self.site.to_road_at(self.ped.get_location()), 1.0)'))
+
+
+class TestJudgeUsesChecks(unittest.TestCase):
+    """Iteration 4: the judge is told the measured checks decide motion/timing rules; off = iteration-3 prompt."""
+    def run_audit(self, on):
+        from agentic import agents
+        cfg = Config(); cfg.judge_uses_checks = on
+        sent = []
+
+        class LLM:
+            calls = 0
+            def chat(self, messages, *a, **kw):
+                sent.append(messages)
+                if len(sent) == 1:
+                    return '{"images": [{"id": 1, "where": "lane", "doing": "driving"}, {"id": 2, "where": "lane", "doing": "driving"}]}'
+                if 'nominal_clean' in json.dumps(messages) and len(sent) == 3:
+                    return '{"nominal_clean": true, "reason": "ok"}'
+                return ('{"frame_notes": [], "scores": {"rule_compliance": 5, "anomaly_visible": 5, "realism": 5, '
+                        '"label_alignment": 5}, "rules": {"A1": "pass"}, "issues": [], "verdict": "pass", "summary": "s"}')
+
+        class Spec:
+            nominal_rules = ['car keeps driving']
+            def as_prompt(self): return 'request'
+        idea = {'anomaly_story': 'car brakes', 'nominal_story': 'car drives', 'main_role': 'car'}
+        checks = [{'ok': True, 'message': 'stop_after_motion_s = 5.3 >= 3', 'check': {'variant': 'anomaly'}},
+                  {'ok': True, 'message': 'stop_after_motion_s = 0 <= 0.5', 'check': {'variant': 'nominal'}}]
+        frame = {'caption': 'c', 'neutral': 'n', 'path': None}
+        out = agents.Auditor(LLM(), cfg).audit(Spec(), idea, {}, [frame], [frame], checks)
+        return sent, out
+
+    def test_off_keeps_iteration3_prompt(self):
+        from agentic import agents
+        sent, _ = self.run_audit(False)
+        self.assertEqual(sent[1][0]['content'], agents.AUDIT_SYS)
+        judge = json.dumps(sent[1][1]['content'])
+        self.assertIn('Judge the clip from these descriptions and the measurements only.', judge)
+        self.assertNotIn('How to weigh the evidence', judge)
+        self.assertNotIn('Track checks of this clip', json.dumps(sent[2]))
+
+    def test_on_gives_checks_authority_over_motion(self):
+        from agentic import agents
+        sent, out = self.run_audit(True)
+        self.assertEqual(sent[1][0]['content'], agents.AUDIT_SYS + agents.CHECKS_SYS)
+        judge = json.dumps(sent[1][1]['content'])
+        self.assertIn('How to weigh the evidence', judge)
+        self.assertIn('PASS: stop_after_motion_s = 5.3', judge)
+        twin = json.dumps(sent[2])
+        self.assertIn('Track checks of this clip', twin)
+        self.assertIn('stop_after_motion_s = 0 <= 0.5', twin)
+        self.assertNotIn('5.3', twin)              # the twin call sees only the nominal checks
+        self.assertEqual(out['verdict'], 'pass')
+
+    def test_failing_check_still_forces_fail(self):
+        from agentic import agents
+        cfg = Config(); cfg.judge_uses_checks = True; cfg.blind_audit = False
+
+        class LLM:
+            calls = 0
+            def chat(self, messages, *a, **kw):
+                return ('{"frame_notes": [], "scores": {"rule_compliance": 5, "anomaly_visible": 5, "realism": 5, '
+                        '"label_alignment": 5}, "rules": {}, "issues": [], "verdict": "pass", "summary": "s"}')
+
+        class Spec:
+            nominal_rules = []
+            def as_prompt(self): return 'r'
+        idea = {'anomaly_story': 'a', 'nominal_story': 'n', 'main_role': 'car'}
+        out = agents.Auditor(LLM(), cfg).audit(Spec(), idea, {}, [{'caption': 'c', 'neutral': 'n', 'path': None}],
+                                               (), [{'ok': False, 'message': 'm', 'check': {}}])
+        self.assertEqual(out['verdict'], 'fail')
+
+
+if __name__ == '__main__':
+    unittest.main()

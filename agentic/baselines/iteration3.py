@@ -92,8 +92,12 @@ def main():
     root = args.root.resolve(); root.mkdir(parents=True, exist_ok=True); prepare(root, args.previous.resolve())
     if args.prepare_only:
         return
+    run_cases(root, args.cases)
+
+
+def run_cases(root, cases):
     results = []
-    for name in args.cases:
+    for name in cases:
         case = root/name; out = case/'ours'
         if out.exists():
             raise SystemExit(f'{out} exists: refusing to overwrite (use a recovery script)')
@@ -110,7 +114,7 @@ def main():
                       'completion_tokens': llm.output_tokens, 'renders': renderer.attempts},
                       wall_s=round(time.monotonic()-started, 2))
         save(case/'result.json', result); results.append(result)
-        save(root/f'results_{"_".join(args.cases)}.json' if args.cases != list(CONTRACTS) else root/'results.json',
+        save(root/f'results_{"_".join(cases)}.json' if cases != list(CONTRACTS) else root/'results.json',
              results)
 
 

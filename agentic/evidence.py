@@ -54,7 +54,7 @@ def visible(L, i, role, view, max_dist=None):
         M = cam['world_to_camera']
         p = [sum(M[r][c] * v for c, v in enumerate((o[1], o[2], o[3], 1.0))) for r in range(3)]
         if not (0.5 < p[0] < max_dist):
-            return False, round(math.hypot(*p), 1), None
+            return False, round(math.sqrt(sum(x * x for x in p)), 1), None
         f, cx, cy, w, h = cam['K'][0][0], cam['K'][0][2], cam['K'][1][2], cam['width'], cam['height']
         u, v = f * p[1] / p[0] + cx, -f * p[2] / p[0] + cy
         bearing = math.degrees(math.atan2(p[1], p[0]))

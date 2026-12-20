@@ -283,6 +283,23 @@ DESCRIBE_SCHEMA_MOTION = ('{"images": [{"id": 1, "where": "...", "motion": "movi
                           '"doing": "...", "other": "anything else notable or \'\'"}]}')
 
 
+# cfg.judge_uses_checks (iteration 4): the observer read measured stops as "driving" and a riding cyclist as "standing"
+# from stills; the judge then vetoed clips whose motion the trajectory checks had verified. With this on, the checks
+# are the evidence for motion and timing and the observer for what a frame shows.
+CHECKS_SYS = """
+Mechanical track checks computed from the simulator's ground-truth positions (every frame) are also given. They are
+the authoritative evidence for motion, speed, braking, stops, weaving, durations and lane position."""
+CHECKS_GUIDE = (
+    'How to weigh the evidence: the observer saw single frames or short strips and cannot reliably judge motion, '
+    'speed, braking, stops, weaving or how long something lasts. For those, use the mechanical checks: a rule about '
+    'them passes when a PASSING check covers it and fails when a FAILING check covers it. Do not fail the clip, or '
+    'lower its scores, because the observer\'s motion words (driving, standing, walking, ...) disagree with a passing '
+    'check. Use the observations for what a frame does show: whether the marked actor is the right kind (car, person on '
+    'a bicycle, pedestrian), where it is (lane, kerb, sidewalk), whether it is visible to the camera, and realism defects '
+    '(floating, inside objects, stuck, walking into walls). A rule is "unclear" only when neither a check nor the '
+    'observations cover it. If any track check FAILS, the verdict is "fail".')
+
+
 class Auditor:
     """Two stages (cfg.blind_audit): a blind observer describes the marked person in each image without knowing
     the intended story (prevents the model from narrating the plan instead of reading the pixels), then a judge
@@ -327,13 +344,17 @@ class Auditor:
                 + ('\n'.join(f"- {'PASS' if c['ok'] else 'FAIL'}: {c['message']} ({c['check'].get('variant', 'anomaly')})"
                              for c in checks) or '- none') + '\n\n')
         tail = f'\n\nAnswer with JSON:\n{AUDIT_SCHEMA}'
+        use_checks = getattr(self.cfg, 'judge_uses_checks', False) and bool(checks)
+        system = AUDIT_SYS + (CHECKS_SYS if use_checks else '')
+        if use_checks:
+            head += CHECKS_GUIDE + '\n\n'
         if not self.cfg.blind_audit:
             imgs = [(f['caption'], f['path']) for f in frames]
             if nominal_frames:
                 imgs.append(('NOMINAL twin frames follow (same instants; nothing unusual should happen):', None))
                 imgs += [(f['caption'], f['path']) for f in nominal_frames]
             msg = _interleave(head + f'ANOMALY clip frames follow ({len(frames)}).', imgs, tail)
-            out = ask_json(self.llm, [{'role': 'system', 'content': AUDIT_SYS}, msg], self.cfg.auditor, 'audit',
+            out = ask_json(self.llm, [{'role': 'system', 'content': system}, msg], self.cfg.auditor, 'audit',
                            self.cfg.json_retries, self._ok)
         else:
             allf = list(frames) + list(nominal_frames)
@@ -344,17 +365,26 @@ class Auditor:
                 lines.append(f"- {tag} {f['caption']}: where = {d.get('where')}; "
                              + (f"motion = {d.get('motion')}; " if d.get('motion') else '') + f"doing = {d.get('doing')}"
                              + (f"; other = {d['other']}" if d.get('other') else ''))
+            judge = ('Judge the clip from these descriptions, the measurements and the track checks, weighing them as '
+                     'explained above. If together they do not show the anomalous behaviour, or any track check FAILS, '
+                     'the verdict is "fail".' if use_checks else
+                     'Judge the clip from these descriptions and the measurements only. If they do not show the '
+                     'anomalous behaviour, or any track check FAILS, the verdict is "fail".')
             text = (head + 'An independent observer, who was NOT told what should happen, described the marked main '
-                    'actor in each sampled frame:\n' + '\n'.join(lines) + '\n\nJudge the clip from these descriptions '
-                    'and the measurements only. If they do not show the anomalous behaviour, or any track check FAILS, '
-                    'the verdict is "fail". Use frame_notes to restate the observations, not the plan.')
-            out = ask_json(self.llm, [{'role': 'system', 'content': AUDIT_SYS}, user_message(text + tail)],
+                    'actor in each sampled frame:\n' + '\n'.join(lines) + '\n\n' + judge
+                    + ' Use frame_notes to restate the observations, not the plan.')
+            out = ask_json(self.llm, [{'role': 'system', 'content': system}, user_message(text + tail)],
                            self.cfg.auditor, 'audit', self.cfg.json_retries, self._ok)
             out['blind_descriptions'] = desc
             if nominal_frames:                   # the twin judged on its own: in one long list the judge mixed them up
                 nl = lines[len(frames):]
                 rules = '\n'.join(spec.nominal_rules) or 'nothing unusual happens; people behave normally'
+                nch = [c for c in checks if c['check'].get('variant') == 'nominal']
                 q = (f"Nominal-twin rules:\n{rules}\nUnusual behaviour that must NOT appear: {idea['anomaly_story']}\n\n"
+                     + ("Track checks of this clip, measured from the simulator's ground truth (authoritative for "
+                        "motion, stops and lane position; the observer saw only stills):\n"
+                        + '\n'.join(f"- {'PASS' if c['ok'] else 'FAIL'}: {c['message']}" for c in nch) + '\n\n'
+                        if use_checks and nch else '') +
                      "An observer described the main actor in frames of this clip:\n" + '\n'.join(nl) +
                      '\n\nDo the observations satisfy the nominal rules, with none of the unusual behaviour? Answer '
                      'with JSON: {"nominal_clean": true|false, "reason": "..."}')
