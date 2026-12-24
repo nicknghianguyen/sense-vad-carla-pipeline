@@ -11,7 +11,8 @@ METRICS = {
     'stopped_in_driving_lane_s': 'same continuous stop, restricted to Driving lane map samples',
     'xy_max_speed': 'maximum XY position-derived speed after trigger (m/s)',
     'braking_time_s': 'seconds to stop from 90% of prior peak speed; needs prior >=2 m/s and a >=3 s stop',
-    'lateral_span_m': 'full lateral range (m) about a straight line fitted to the actor\'s own post-trigger path',
+    'lateral_span_m': 'full lateral range (m) about a smooth curve (quadratic) fitted to the actor\'s own post-trigger '
+                      'path, so a gentle road bend does not count as sideways motion',
     'lateral_reversals': 'number of lateral direction reversals with >=0.5m excursion (suppresses jitter)',
     'forward_progress_m': 'signed progress (m) along that fitted line, + = the ego\'s direction of travel',
     'starts_on_sidewalk': '1 if the first recorded map sample is Sidewalk, else 0',
@@ -75,6 +76,29 @@ def line_frame(L, role, start=None):
         return (x - mx) * c + (y - my) * sn, -(x - mx) * sn + (y - my) * c
     f.theta, f.ego_heading = th, h
     return f
+
+
+def detrend_bend(sl, min_extent=10.0):
+    """[(along, lat)] -> lat minus a least-squares quadratic in along. The line frame assumes a straight road; on a
+    gently curving road a rider holding the lane centre bows ~0.3-0.5 m off the fitted line (iteration 5d Town10HD
+    road 5: a 12 deg bend read as 0.93 m for a nominal ride measured 0.09 m off the CARLA lane centre). A quadratic
+    absorbs one bend but not a weave with >= 2 reversals (checked against the lane centre: anomaly 1.12 m -> 1.06 m).
+    Skipped when the path is too short along the road to fit a curve."""
+    a = [x for x, _ in sl]
+    if len(sl) < 5 or max(a) - min(a) < min_extent:
+        return sl
+    n = len(sl); m = sum(a) / n; u = [x - m for x in a]; y = [l for _, l in sl]
+    S = [sum(v ** k for v in u) for k in range(5)]
+    B = [sum(y[i] * u[i] ** k for i in range(n)) for k in range(3)]
+    A = [[S[0], S[1], S[2]], [S[1], S[2], S[3]], [S[2], S[3], S[4]]]
+    def det(M):
+        return (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+                + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]))
+    D = det(A)
+    if abs(D) < 1e-12:
+        return sl
+    c = [det([[B[r] if j == k else A[r][j] for j in range(3)] for r in range(3)]) / D for k in range(3)]
+    return [(x, l - (c[0] + c[1] * v + c[2] * v * v)) for (x, l), v in zip(sl, u)]
 
 
 def _same_lane_ahead(L, role, frame):
@@ -178,6 +202,7 @@ def evaluate(L, role, metric):
     sl = [lf(p[1], p[2]) for p in (_frame_roles(L, i).get(role) for i in range(start, len(T)))
           if p and abs(p[1]) + abs(p[2]) > 1e-3]
     if not sl: return None, 'no post-trigger samples'
+    if metric in ('lateral_span_m', 'lateral_reversals'): sl = detrend_bend(sl)
     if metric == 'lateral_span_m': return max(l for _,l in sl)-min(l for _,l in sl), ''
     if metric == 'forward_progress_m': return sl[-1][0]-sl[0][0], ''
     if metric == 'lateral_reversals':

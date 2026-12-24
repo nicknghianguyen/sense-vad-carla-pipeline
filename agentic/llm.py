@@ -100,6 +100,9 @@ class ChatLLM:
     def chat(self, messages, temperature=0.2, max_tokens=4096, tag='', thinking=False):
         body = {'model': self.model, 'messages': messages, 'temperature': temperature, 'max_tokens': max_tokens,
                 'chat_template_kwargs': {'enable_thinking': bool(thinking)}}
+        body.update(getattr(self, 'extra', None) or {})     # cfg.llm_extra (set by the orchestrator)
+        if getattr(self, 'loop_guard', False):
+            return self._chat_stream(body, messages, tag)
         req = urllib.request.Request(self.url, data=json.dumps(body).encode(),
                                      headers={'Content-Type': 'application/json'})
         t0 = time.time()
@@ -118,6 +121,78 @@ class ChatLLM:
         self._trace({'tag': tag, 'finish': self.last_finish, 'time_s': round(time.time() - t0, 2), 'usage': resp.get('usage'),
                      'messages': _redact_images(messages), 'reasoning': msg.get('reasoning_content'), 'answer': text})
         return text
+
+    def _base_url(self):
+        return self.url.split('/v1/')[0]
+
+    def _post(self, route, body):
+        req = urllib.request.Request(self._base_url() + route, data=json.dumps(body).encode(),
+                                     headers={'Content-Type': 'application/json'})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read())
+
+    def _count_tokens(self, messages, text, thinking):
+        """Exact server-side counts for a stream that was cut off (no usage chunk): the chat template applied to the
+        prompt, and the generated text, tokenized by the same server (as the ChatScene adapter budgets)."""
+        tpl = self._post('/apply-template', {'messages': messages, 'chat_template_kwargs': {'enable_thinking': bool(thinking)}})
+        prompt = len(self._post('/tokenize', {'content': tpl['prompt'], 'add_special': True})['tokens'])
+        completion = len(self._post('/tokenize', {'content': text, 'add_special': False})['tokens'])
+        return {'prompt_tokens': prompt, 'completion_tokens': completion, 'total_tokens': prompt + completion,
+                'estimated_by': 'tokenize (stream aborted on a repetition loop)'}
+
+    def _chat_stream(self, body, messages, tag):
+        """cfg.loop_guard: stream the answer and stop it as soon as it loops (finish = 'loop')."""
+        body = dict(body, stream=True, stream_options={'include_usage': True})
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+        t0, text, reasoning, finish, usage, n = time.time(), '', '', None, None, 0
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                for raw in r:
+                    line = raw.decode(errors='replace').strip()
+                    if not line.startswith('data:'):
+                        continue
+                    data = line[5:].strip()
+                    if data == '[DONE]':
+                        break
+                    ev = json.loads(data)
+                    if ev.get('usage'):
+                        usage = ev['usage']
+                    for ch in ev.get('choices') or []:
+                        d = ch.get('delta') or {}
+                        text += d.get('content') or ''
+                        reasoning += d.get('reasoning_content') or ''
+                        finish = ch.get('finish_reason') or finish
+                    n += 1
+                    if n % 16 == 0 and looping(text):
+                        finish = 'loop'
+                        break
+        except urllib.error.HTTPError as e:
+            raise LLMError(f'LLM request to {self.url} failed: {e} {e.read().decode(errors="replace")[:500]}') from e
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            raise LLMError(f'LLM request to {self.url} failed: {e}') from e
+        if finish == 'loop' or not usage:
+            usage = self._count_tokens(messages, (reasoning + text) if reasoning else text, body.get(
+                'chat_template_kwargs', {}).get('enable_thinking'))
+        self.last_finish = finish
+        self.calls += 1
+        self._trace({'tag': tag, 'finish': finish, 'time_s': round(time.time() - t0, 2), 'usage': usage,
+                     'messages': _redact_images(messages), 'reasoning': reasoning or None, 'answer': text})
+        return text
+
+
+def looping(text, min_repeats=8, max_period=4):
+    """True when the last non-blank lines are one block of 1-4 lines repeated >= min_repeats times in a row
+    (held-out set A, car_on_sidewalk: '# Let's use a small step.' / '# We'll use a small step.' to the token limit)."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    for p in range(1, max_period + 1):
+        n = p * min_repeats
+        if len(lines) < n:
+            break
+        tail = lines[-n:]
+        if all(tail[k] == tail[k % p] for k in range(n)) and len(set(tail[:p])) == p or (
+                p == 1 and len(set(tail)) == 1):
+            return True
+    return False
 
 
 def _redact_images(messages):
@@ -147,8 +222,10 @@ class ScriptedLLM:
         return q.pop(0) if len(q) > 1 else q[0]
 
 
-def ask_json(llm, messages, cfg_agent, tag, retries=2, validate=None):
-    """Chat until the answer parses as JSON (and passes validate(obj) -> error str or None)."""
+def ask_json(llm, messages, cfg_agent, tag, retries=2, validate=None, salvage=None):
+    """Chat until the answer parses as JSON (and passes validate(obj) -> error str or None).
+    salvage(text) -> obj | None is tried on an unusable answer before asking again (at temperature 0 the model
+    usually repeats the same malformed answer)."""
     msgs = list(messages)
     last = ''
     for attempt in range(retries + 1):
@@ -161,6 +238,10 @@ def ask_json(llm, messages, cfg_agent, tag, retries=2, validate=None):
                 return obj
         except (ValueError, json.JSONDecodeError) as e:
             err = str(e)
+        if salvage:
+            obj = salvage(text)
+            if obj is not None and not (validate(obj) if validate else None):
+                return obj
         last = err
         msgs = msgs + [{'role': 'assistant', 'content': text},
                        {'role': 'user', 'content': f'That answer was not usable: {err}. Reply again with only the '

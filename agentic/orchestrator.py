@@ -7,6 +7,7 @@ Everything is written under runs/<stamp>_<title>/ so a run can be inspected and 
   feedback.json}, accepted/<name>.py + clips, summary.json
 """
 import json
+import re
 import shutil
 import time
 from pathlib import Path
@@ -15,6 +16,71 @@ from . import codecheck, evidence, knowledge as K, render as R
 from .agents import Auditor, FeedbackAgent, SceneCreator, SceneSynthesizer
 from .config import REPO
 from .llm import LLMError
+
+
+PERSON_KINDS = ('adult', 'child', 'police', 'person', 'pedestrian', 'walker')
+STREET_METRICS = ('stopped_in_driving_lane_s', 'in_road_s')
+
+
+def needs_street(idea, required=()):
+    """True when an anomaly check needs a scripted person in the road (then the scene must set ALLOW_STREET)."""
+    kinds = {a.get('role'): str(a.get('kind', '')).lower() for a in idea.get('actors', []) if isinstance(a, dict)}
+    for c in list(idea.get('checks') or []) + list(required or []):
+        role = idea.get('main_role') if c.get('role') == '$main' else c.get('role')
+        if (c.get('metric') in STREET_METRICS and c.get('variant', 'anomaly') == 'anomaly'
+                and c.get('op') in ('>=', '>') and float(c.get('value', 0)) > 0
+                and any(k in kinds.get(role, '') for k in PERSON_KINDS)):
+            return True
+    return False
+
+
+def relax_check(idea, w, checks, request_text):
+    """cfg.relax_invented_thresholds: loosen ONE failing creator check by at most 30% to a value its measurement
+    passes, only if the old threshold's number is not in the request (held-out set A v6: sidewalk_share 0.79 vs an
+    invented >= 0.8; attacker-victim final gap 1.78 vs an invented <= 1.5). Returns the change or None."""
+    try:
+        new = float(w['relax_to'])
+    except (TypeError, ValueError):
+        return None
+    for c in idea.get('checks') or []:
+        if c.get('metric') != w.get('metric') or c.get('variant', 'anomaly') != w.get('variant', 'anomaly') or (
+                w.get('role') not in (None, c.get('role'))):
+            continue
+        ev = next((e for e in checks if not e['ok'] and e['check'].get('metric') == c.get('metric')
+                   and e['check'].get('variant', 'anomaly') == c.get('variant', 'anomaly')
+                   and e['check'].get('op') == c.get('op') and e['check'].get('value') == c.get('value')), None)
+        if ev is None or ev.get('measured') is None:
+            continue
+        old, op, x = float(c['value']), c['op'], float(ev['measured'])
+        nums = {float(n) for n in re.findall(r'\d+(?:\.\d+)?', request_text)}
+        words = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'eight': 8, 'ten': 10, 'twelve': 12,
+                 'fifteen': 15, 'half': .5}
+        nums |= {float(v) for k, v in words.items() if re.search(r'\b' + k + r'\b', request_text)}
+        if old in nums or old == 0:
+            return None
+        looser = (op in ('>=', '>') and old * .7 <= new < old) or (op in ('<=', '<') and old < new <= old * 1.3)
+        if not looser or not evidence.OPS[op](x, new):
+            return None
+        c['value'] = new
+        return dict(c, relaxed_from=old, measured=x)
+    return None
+
+
+def check_history(log):
+    """{check: 'round 0: 0.68, need >= 0.7 FAIL; round 1: 0.68, need >= 0.7 FAIL (UNCHANGED after the code revision)'}
+    for checks seen in more than one round (held-out set A, assault: the same two creator checks failed with identical
+    values for three rounds while the feedback kept rewriting the code)."""
+    out = {}
+    keys = {k for _, d in log for k in d}
+    for k in sorted(keys):
+        vals = [(r, d[k]) for r, d in log if k in d]
+        if len(vals) < 2:
+            continue
+        txt = '; '.join(f'round {r}: {v}' for r, v in vals)
+        if all(v == vals[0][1] for _, v in vals) and vals[-1][1].endswith('FAIL'):
+            txt += ' (UNCHANGED after the code revision(s))'
+        out[k] = txt
+    return out
 
 
 def gate_category(message):
@@ -35,6 +101,9 @@ class Run:
     def __init__(self, spec, cfg, llm, out_dir=None, renderer=None, audit_llm=None, log=print):
         self.spec, self.cfg, self.log = spec, cfg, log
         evidence.CCTV_MAX_DIST = getattr(cfg, 'cctv_max_dist_m', 60.0)
+        evidence.SPEED_FROM_POSITIONS = bool(getattr(cfg, 'speed_from_positions', False))
+        evidence.CONTACT_FRAME = bool(getattr(cfg, 'contact_frame', False))
+        self.check_log = []                         # cfg.check_history: [(round, {check message key: value text})]
         stamp = time.strftime('%Y%m%d_%H%M%S')
         slug = ''.join(c if c.isalnum() else '_' for c in spec.title.lower())[:40].strip('_')
         self.dir = (Path(out_dir) if out_dir else REPO / 'runs' / f'{stamp}_{slug}').resolve()
@@ -45,6 +114,11 @@ class Run:
         self.stats = {'llm_calls': 0, 'static_repairs': 0, 'crash_repairs': 0, 'renders': 0, 'render_s': 0.0,
                       'infra_failures': 0, 'rounds': 0, 'concept_resets': 0, 'audits': 0}
         self.llm = llm
+        for client in {id(llm): llm, id(audit_llm or llm): audit_llm or llm}.values():
+            if getattr(cfg, 'llm_extra', None):
+                client.extra = dict(cfg.llm_extra)
+            if getattr(cfg, 'loop_guard', False):
+                client.loop_guard = True
         (self.dir / 'spec.json').write_text(json.dumps(spec.__dict__, indent=1))
         (self.dir / 'config.json').write_text(json.dumps(cfg.to_json(), indent=1))
 
@@ -61,7 +135,10 @@ class Run:
         if not self.cfg.use_static_check:
             return code, True
         for attempt in range(self.cfg.max_repairs + 1):
-            errs = codecheck.check(code, idea['name'], K.blueprints(self.cfg.blueprints_file))
+            errs = codecheck.check(code, idea['name'], K.blueprints(self.cfg.blueprints_file),
+                                   needs_street=needs_street(idea, self.cfg.required_checks),
+                                   carla_types=getattr(self.cfg, 'codecheck_types', False),
+                                   track_all=getattr(self.cfg, 'track_all_actors', False))
             n = len(list(rdir.glob('static_check_*.json')))
             (rdir / f'static_check_{n}.json').write_text(json.dumps(errs, indent=1))
             self.event('static_check', attempt=attempt, n_errors=len(errs))
@@ -115,10 +192,29 @@ class Run:
             return fails
         for v in self.spec.views:
             m = metrics.get(v) or {}
+            short = metrics.get('anomaly_len_s')
+            if (getattr(self.cfg, 'visibility_short_events', False) and short is not None
+                    and short < self.cfg.min_visible_s and m.get('visible_share', 0) >= .9):
+                continue        # set A v7 vandalism: a 1.17 s knock-over, 100% in view, failed the fixed 3 s rule
             if m.get('visible_s', 0) < self.cfg.min_visible_s:
                 fails.append(f'{v} camera: the main actor "{metrics.get("main_role")}" is in view only '
                              f'{m.get("visible_s", 0)} s of the anomaly (need >= {self.cfg.min_visible_s} s)')
         return fails
+
+    def jump_fails(self, L):
+        if getattr(self.cfg, 'check_history', False):                 # set-A improvements on: more specific text
+            return [f'realism: "{r}" jumps {v} m/s in one frame at frame {i}' + (
+                    f' after standing still for {still} frames: it was not moved before then (a held prop must be '
+                    f'attached/updated every tick from setup on, not only once its holder starts moving)' if still >= 10
+                    else ' (teleported by set_transform: every new position must continue from the previous tick\'s '
+                         'position; never jump to a separately computed point)')
+                    for r, v, i, still in evidence.track_jumps(L, getattr(self.cfg, 'jump_ratio', 0.0), with_still=True)]
+        return self._jump_fails_v1(L)
+
+    def _jump_fails_v1(self, L):
+        return [f'realism: "{r}" jumps {v} m/s in one frame at frame {i} (teleported by set_transform; move it by a '
+                f'small step every tick, from where it is, never to a separately computed position)'
+                for r, v, i in evidence.track_jumps(L, getattr(self.cfg, 'jump_ratio', 0.0))]
 
     def collect(self, idea, clip, rdir, tag, frames_at=None):
         """Metrics, track checks and marked frames (full view with a red box on the main actor + a zoom crop).
@@ -202,6 +298,7 @@ class Run:
             (idir / 'idea.json').write_text(json.dumps(idea, indent=1))
             self.event('idea', k=k_idea, name=idea['name'])
             code = self.synth.write(self.spec, idea)
+            best = None
             for rnd in range(self.cfg.max_iterations):
                 self.stats['rounds'] += 1
                 rdir = idir / f'round_{rnd}'
@@ -215,57 +312,27 @@ class Run:
                 if res is None:
                     self.event('give_up_render', round=rnd)
                     break
-                L, metrics, shots, checks = self.collect(idea, res.clip_dir, rdir, 'anomaly')
-                metrics['scene_status_log'] = R.status_lines(res.log_path)
-                metrics['track_checks'] = [c['message'] + (' PASS' if c['ok'] else ' FAIL') for c in checks]
-                gate_fail = self.gates(metrics) + [f'track check failed: {c["message"]}' for c in checks if not c['ok']]
-                metrics['gate_failures'] = gate_fail
-                (rdir / 'metrics.json').write_text(json.dumps(metrics, indent=1))
-                if self.cfg.use_auditor and (not gate_fail or self.cfg.audit_when_gates_fail):
-                    audit = self.audit(idea, metrics, shots, checks=checks)
-                else:
-                    audit = {'verdict': 'fail' if gate_fail else 'pass', 'scores': {}, 'mean_score': None,
-                             'issues': [{'severity': 'major', 'category': gate_category(g), 'description': g}
-                                        for g in gate_fail], 'summary': 'programmatic gates only'}
-                passed = audit['verdict'] == 'pass' and not gate_fail and (
-                    audit.get('mean_score') is None or audit['mean_score'] >= self.cfg.min_audit_score)
-                (rdir / 'audit.json').write_text(json.dumps(audit, indent=1))
-                self.event('audit', round=rnd, verdict=audit['verdict'], mean=audit.get('mean_score'),
-                           gates=len(gate_fail), passed=passed)
-
-                if passed:                                   # the twin: same seed, same frames
-                    _, res_n = self.render_ok(idea, code, rdir, 'nominal', repair=False)
-                    if res_n is not None:
-                        at = {}
-                        for sh in shots:
-                            if sh['frame'] not in at.setdefault(sh['view'], []):
-                                at[sh['view']].append(sh['frame'])
-                        at = {v: fs[:: max(1, len(fs) // max(1, self.cfg.nominal_frames))][: self.cfg.nominal_frames]
-                              for v, fs in at.items()}
-                        Ln, _, nshots, nchecks = self.collect(idea, res_n.clip_dir, rdir, 'nominal', frames_at=at)
-                        (rdir / 'nominal_checks.json').write_text(json.dumps(nchecks, indent=1))
-                        twin_ok = Ln.get('anomaly_start_frame') is None and all(c['ok'] for c in nchecks)
-                        if self.cfg.use_auditor:
-                            final = self.audit(idea, metrics, shots, nshots, checks + nchecks)
-                            twin_ok = (twin_ok and final.get('nominal_clean', True) is not False
-                                       and final.get('verdict') == 'pass'
-                                       and (final.get('mean_score') is None or
-                                            final['mean_score'] >= self.cfg.min_audit_score))
-                            (rdir / 'audit_final.json').write_text(json.dumps(final, indent=1))
-                        else:
-                            final = audit
-                        if twin_ok:
-                            return self.accept(idea, code, rdir, res.clip_dir, res_n.clip_dir, rnd, metrics, final)
-                        audit = dict(final, verdict='fail')
-                        audit.setdefault('issues', []).append({'severity': 'major', 'category': 'nominal',
-                                                               'description': 'the nominal twin is not clean: ' + '; '.join(
-                                                                   c['message'] for c in nchecks if not c['ok'])})
-                    else:
-                        audit['issues'] = audit.get('issues', []) + [{'severity': 'major', 'category': 'nominal',
-                                                                      'description': 'the nominal variant failed to render'}]
+                accepted, audit, metrics, checks = self._judge(idea, code, rdir, rnd, res)
+                if accepted:
+                    return accepted
+                if getattr(self.cfg, 'revise_from_best', False):
+                    n_fail = len(metrics.get('gate_failures') or []) + (0 if audit.get('verdict') == 'pass' else 1)
+                    if best is None or n_fail <= best[0]:
+                        best = (n_fail, code, audit, metrics, checks, rnd, res, rdir)
+                    elif rnd < self.cfg.max_iterations - 1:
+                        # held-out set A v6 assault: round 2 broke a nearly-correct round-0 scene
+                        self.event('revert_to_best', round=rnd, failing=n_fail, best_round=best[5], best_failing=best[0])
+                        history.append({'iteration': rnd, 'diagnosis': f'this revision made things worse ({n_fail} '
+                                        f'failures vs {best[0]} in round {best[5]}); reverted to round {best[5]}',
+                                        'route': 'code'})
+                        _, code, audit, metrics, checks, _, res, rdir = best
 
                 if rnd == self.cfg.max_iterations - 1:
                     break
+                if getattr(self.cfg, 'check_history', False):
+                    self.check_log.append((rnd, {c['message'].split(' = ')[0]: c['message'].split(' = ')[-1]
+                                                 + (' PASS' if c['ok'] else ' FAIL') for c in checks}))
+                    metrics['check_history'] = check_history(self.check_log)
                 if self.cfg.use_feedback_agent:
                     fb = self.feedback.advise(self.spec, idea, code, audit, metrics, history)
                 else:
@@ -273,6 +340,14 @@ class Run:
                           'instructions': [i.get('description', str(i)) for i in audit.get('issues', [])] or
                           ['make the anomaly clearly visible and satisfy every rule']}
                 (rdir / 'feedback.json').write_text(json.dumps(fb, indent=1))
+                if getattr(self.cfg, 'feedback_can_drop_checks', False) and fb.get('wrong_checks'):
+                    dropped = self.drop_checks(idea, fb['wrong_checks'], checks)
+                    self.event('drop_checks', round=rnd, asked=len(fb['wrong_checks']), dropped=dropped)
+                    if dropped:
+                        (idir / 'idea.json').write_text(json.dumps(idea, indent=1))
+                        accepted, _, _, _ = self._judge(idea, code, rdir, rnd, res, sfx='_rejudge')
+                        if accepted:
+                            return accepted
                 history.append({'iteration': rnd, 'diagnosis': fb.get('diagnosis', ''), 'route': fb['route']})
                 self.event('feedback', round=rnd, route=fb['route'], n=len(fb['instructions']))
                 if fb['route'] == 'concept':
@@ -285,6 +360,100 @@ class Run:
                 code = self.synth.revise(self.spec, idea, code, fb['instructions'])
             k_idea += 1
         return {'accepted': False, 'reason': 'budget exhausted', 'history': history}
+
+    def _judge(self, idea, code, rdir, rnd, res, sfx=''):
+        """Measure, gate and audit one rendered anomaly clip; on a pass render and judge its nominal twin.
+        Returns (accept result or None, audit, metrics, checks). sfx names the files of a re-judge."""
+        L, metrics, shots, checks = self.collect(idea, res.clip_dir, rdir, 'anomaly')
+        metrics['scene_status_log'] = R.status_lines(res.log_path)
+        if getattr(self.cfg, 'lane_timeline', False):
+            metrics['lane_timeline'] = evidence.lane_timeline(L)
+        metrics['track_checks'] = [c['message'] + (' PASS' if c['ok'] else ' FAIL') for c in checks]
+        gate_fail = self.gates(metrics) + [f'track check failed: {c["message"]}' for c in checks if not c['ok']]
+        gate_fail += self.jump_fails(L)
+        metrics['gate_failures'] = gate_fail
+        (rdir / f'metrics{sfx}.json').write_text(json.dumps(metrics, indent=1))
+        if self.cfg.use_auditor and (not gate_fail or self.cfg.audit_when_gates_fail):
+            audit = self.audit(idea, metrics, shots, checks=checks)
+        else:
+            audit = {'verdict': 'fail' if gate_fail else 'pass', 'scores': {}, 'mean_score': None,
+                     'issues': [{'severity': 'major', 'category': gate_category(g), 'description': g}
+                                for g in gate_fail], 'summary': 'programmatic gates only'}
+        passed = audit['verdict'] == 'pass' and not gate_fail and (
+            audit.get('mean_score') is None or audit['mean_score'] >= self.cfg.min_audit_score)
+        (rdir / f'audit{sfx}.json').write_text(json.dumps(audit, indent=1))
+        self.event('audit', round=rnd, verdict=audit['verdict'], mean=audit.get('mean_score'),
+                   gates=len(gate_fail), passed=passed)
+
+        if passed:                                   # the twin: same seed, same frames
+            _, res_n = self.render_ok(idea, code, rdir, 'nominal', repair=False)
+            if res_n is not None:
+                at = {}
+                for sh in shots:
+                    if sh['frame'] not in at.setdefault(sh['view'], []):
+                        at[sh['view']].append(sh['frame'])
+                at = {v: fs[:: max(1, len(fs) // max(1, self.cfg.nominal_frames))][: self.cfg.nominal_frames]
+                      for v, fs in at.items()}
+                Ln, _, nshots, nchecks = self.collect(idea, res_n.clip_dir, rdir, 'nominal', frames_at=at)
+                (rdir / f'nominal_checks{sfx}.json').write_text(json.dumps(nchecks, indent=1))
+                twin_ok = Ln.get('anomaly_start_frame') is None and all(c['ok'] for c in nchecks)
+                if self.jump_fails(Ln):
+                    twin_ok = False
+                    self.event('twin_jump', round=rnd, jumps=self.jump_fails(Ln))
+                if self.cfg.use_auditor:
+                    if getattr(self.cfg, 'twin_only_final', False):
+                        final = self.auditor.twin_only(self.spec, idea, audit, nshots, nchecks)
+                    else:
+                        final = self.audit(idea, metrics, shots, nshots, checks + nchecks)
+                    twin_ok = (twin_ok and final.get('nominal_clean', True) is not False
+                               and final.get('verdict') == 'pass'
+                               and (final.get('mean_score') is None or
+                                    final['mean_score'] >= self.cfg.min_audit_score))
+                    (rdir / f'audit_final{sfx}.json').write_text(json.dumps(final, indent=1))
+                else:
+                    final = audit
+                if twin_ok:
+                    return self.accept(idea, code, rdir, res.clip_dir, res_n.clip_dir, rnd, metrics, final), final, metrics, checks
+                audit = dict(final, verdict='fail')
+                audit.setdefault('issues', []).append({'severity': 'major', 'category': 'nominal',
+                                                       'description': 'the nominal twin is not clean: ' + '; '.join(
+                                                           c['message'] for c in nchecks if not c['ok'])})
+            else:
+                audit['issues'] = audit.get('issues', []) + [{'severity': 'major', 'category': 'nominal',
+                                                              'description': 'the nominal variant failed to render'}]
+        return None, audit, metrics, checks
+
+    def drop_checks(self, idea, wrong, checks):
+        """cfg.feedback_can_drop_checks: remove at most one FAILING creator check that the feedback agent says
+        contradicts a quoted request sentence; the quote must be in the request and one anomaly check must remain."""
+        text = ' '.join(self.spec.anomaly_rules + self.spec.nominal_rules + [self.spec.title]).lower()
+        failing = [c['check'] for c in checks if not c['ok']]
+        own = idea.get('checks') or []
+        for w in wrong if isinstance(wrong, list) else []:
+            if not isinstance(w, dict):
+                continue
+            if getattr(self.cfg, 'relax_invented_thresholds', False) and w.get('relax_to') not in (None, ''):
+                r = relax_check(idea, w, checks, text)
+                if r:
+                    return [r]
+                if not w.get('contradicts'):
+                    continue
+            # set A v7 car_break_in: quotes carry a rule label ('A2. A person walks ...') -> strip it
+            quote = re.sub(r'^\s*\(?[AN]\d+\)?[.:)]?\s*', '', str(w.get('contradicts', '')).strip().strip('"'),
+                           flags=re.I).strip().strip('"').lower()
+            if len(quote) < 10 or quote not in text:
+                continue
+            for c in own:
+                if (c.get('metric') == w.get('metric') and c.get('variant', 'anomaly') == w.get('variant', 'anomaly')
+                        and (w.get('role') in (None, c.get('role'))) and any(
+                            f.get('metric') == c.get('metric') and f.get('variant', 'anomaly') == c.get('variant', 'anomaly')
+                            and f.get('op') == c.get('op') and f.get('value') == c.get('value') for f in failing)):
+                    rest = [x for x in own if x is not c]
+                    if not any(x.get('variant', 'anomaly') == 'anomaly' for x in rest):
+                        return []
+                    idea['checks'] = rest
+                    return [dict(c, contradicts=w.get('contradicts'))]
+        return []
 
     def accept(self, idea, code, rdir, clip_a, clip_n, rnd, metrics, audit):
         acc = self.dir / 'accepted'

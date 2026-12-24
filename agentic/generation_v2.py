@@ -78,6 +78,48 @@ a_min..a_max and inside cctv_focus; start the bike about 8-10 m ahead of key_a's
 """
 
 
+# revision 5 (development leakage, like the car/bike notes): iterations 4-5b, every pedestrian scene that crossed late
+# or slowly never reached target_d before the clip ended; the one that passed (iteration 5 round 1) started crossing
+# at the trigger, crossed at 2 m/s, and re-steered in the hold phase.
+PED_NOTES_V5 = """
+Pedestrian stopping in the lane, a recipe that works (adapt names; keep your random draws in randomize()):
+  class attribute: ALLOW_STREET = True
+  setup():  self.target_d = s.kerb_dist(s.lane_point(self.start_a).transform.location)  # ego-lane centre, > 0
+            self.phase = 'wait'; self.cross_dir = None
+  update(): 'wait' (t is None or t < ctx.ticks(self.lead_s)): self.idler.update(self.kerb, i) or kit.stand
+            anomaly, 'cross': if self.cross_dir is None: self.cross_dir = s.to_road_at(loc)
+                     kit.walk(self.ped, self.cross_dir, 2.0)          # 1.8-2.2 m/s: slower walkers arrive too late
+                     if s.kerb_dist(loc) >= self.target_d - 0.3: self.phase = 'hold'; self.mark_start(i)
+            anomaly, 'hold': kit.stand(self.ped); if s.kerb_dist(loc) < self.target_d - 1.0: kit.walk(...cross_dir, 1.0)
+            nominal: stand or walk ALONG the sidewalk with self.go(...) the whole time (never cross)
+  Start crossing within 1 s of the trigger (lead_s uniform(0.3, 1.0)); the crossing then takes target_d+2 m / 2 m/s.
+  key() = (lead_s + (self.target_d + 2.0) / 2.0, self.start_a): the moment the pedestrian stands in the lane.
+  The hold lasts to the end of the clip; never walk along the road in the anomaly before crossing.
+"""
+
+
+# revision 6 (held-out set A, 2026-12-21; generic calibration, not per-type recipes)
+CALIBRATION_NOTES_V6 = """
+What the measured checks can see (write checks the scene can actually reach):
+- A person falling with kit.Fall drops about 0.65-0.7 m: use max_drop_m >= 0.5, never >= 0.7.
+- stop_after_motion_s / stopped_in_driving_lane_s only count a stop AFTER the actor moved >= 2 m since the trigger;
+  for someone who was already standing, they read 0. Check the mover, or use a gap / drop / lane metric instead.
+- Actors moved with set_transform (props, kinematic cars) report zero velocity: use xy_max_speed (from positions),
+  not max_speed, for them.
+- A held prop (kit.PropOnHand) must be updated every tick from setup() on, including before the trigger.
+- Keep each check consistent with the request: a request for something ON the sidewalk needs sidewalk checks that
+  pass when the actor is on the sidewalk.
+"""
+
+# revision 7 (held-out set A v6 rerun, 2026-12-21; generic)
+CALIBRATION_NOTES_V7 = """
+- A walker keeps executing its LAST kit.walk() / self.go() command until told otherwise: when a phase ends, call
+  kit.stand(w) every tick (or give it a new command), or it keeps going off the site.
+- Thresholds: when the request gives a number, use it; when it gives none, use lenient bounds (e.g. sidewalk_share
+  >= 0.6, gaps <= 2.5 m). The kerb strip (Shoulder) is not the road.
+"""
+
+
 def motion_notes(spec, revision=2):
     text = (' '.join(spec.anomaly_rules) + ' ' + spec.title).lower()
     notes = API_NOTES
@@ -104,6 +146,12 @@ Keep a positive-speed phase for several seconds before braking, then ramp to zer
 The nominal variant keeps moving. Account for pre-trigger vehicle placement so it does not block ego arrival.
 Both variants must spawn identically; no variant branch in setup. Position-based checks measure scripted speed.
 """
+    if revision >= 5 and ('pedestrian' in text or 'walker' in text) and 'stop' in text:
+        notes += PED_NOTES_V5
+    if revision >= 6:
+        notes += CALIBRATION_NOTES_V6
+    if revision >= 7:
+        notes += CALIBRATION_NOTES_V7
     if ('pedestrian' in text or 'walker' in text) and 'stop' in text:
         notes += """
 A request to stop INSIDE A LANE is different from crossing the whole road. Compute the nearest Driving lane

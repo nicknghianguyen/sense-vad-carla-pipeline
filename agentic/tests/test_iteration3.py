@@ -217,6 +217,7 @@ class TestJudgeUsesChecks(unittest.TestCase):
         self.assertIn('Judge the clip from these descriptions and the measurements only.', judge)
         self.assertNotIn('How to weigh the evidence', judge)
         self.assertNotIn('Track checks of this clip', json.dumps(sent[2]))
+        self.assertNotIn('the track check is right', json.dumps(sent[2]))
 
     def test_on_gives_checks_authority_over_motion(self):
         from agentic import agents
@@ -229,6 +230,7 @@ class TestJudgeUsesChecks(unittest.TestCase):
         self.assertIn('Track checks of this clip', twin)
         self.assertIn('stop_after_motion_s = 0 <= 0.5', twin)
         self.assertNotIn('5.3', twin)              # the twin call sees only the nominal checks
+        self.assertIn('the track check is right', twin)
         self.assertEqual(out['verdict'], 'pass')
 
     def test_failing_check_still_forces_fail(self):
@@ -250,5 +252,206 @@ class TestJudgeUsesChecks(unittest.TestCase):
         self.assertEqual(out['verdict'], 'fail')
 
 
+
+class TestCreatorSchemaV4(unittest.TestCase):
+    def prompt(self, revision):
+        from agentic import agents
+        cfg = Config(); cfg.generation_revision = revision; cfg.use_fewshot = False
+        sent = []
+
+        class LLM:
+            calls = 0
+            def chat(self, messages, *a, **kw):
+                sent.append(messages)
+                return json.dumps({'ideas': [{'name': 'x', 'anomaly_story': 'a', 'nominal_story': 'n', 'main_role': 'car',
+                                              'actors': [{'role': 'car'}], 'checks': [
+                    {'metric': 'stop_after_motion_s', 'role': 'car', 'op': '>=', 'value': 3, 'variant': 'anomaly'},
+                    {'metric': 'stop_after_motion_s', 'role': 'car', 'op': '<=', 'value': .5, 'variant': 'nominal'}]}]})
+
+        class Spec:
+            num_ideas, name, title = 1, 'x', 'lead car brakes'
+            anomaly_rules = nominal_rules = []
+            views = ['cctv']
+            def as_prompt(self): return 'r'
+        agents.SceneCreator(LLM(), cfg).propose(Spec())
+        return json.dumps(sent[0][1]['content'])
+
+    def test_revision3_keeps_example(self):
+        self.assertIn('max_across_m\\", \\"role\\": \\"main_role_name', self.prompt(3))
+
+    def test_revision4_has_no_copyable_check(self):
+        p = self.prompt(4)
+        self.assertNotIn('main_role_name', p)
+        self.assertIn('a metric from the list that measures THIS anomaly', p)
+
+
+
+class TestIteration4StaticChecks(unittest.TestCase):
+    """Iteration 4/4b pedestrian failures: NameError, ctx alias attribute, ALLOW_STREET kwarg / missing."""
+    SRC = TestStaticTypeChecks.SRC
+
+    def errs(self, line, cls_extra='', needs_street=False):
+        from agentic import codecheck
+        src = self.SRC % line
+        if cls_extra:
+            src = src.replace("    NAME = CATEGORY = 's'\n", "    NAME = CATEGORY = 's'\n    %s\n" % cls_extra)
+        return [e for e in codecheck.check(src, needs_street=needs_street)
+                if 'not defined' in e or 'ALLOW_STREET' in e or 'is self.ctx' in e or 'argument(s)' in e]
+
+    def test_undefined_local(self):
+        self.assertTrue(self.errs('x = r.uniform(1, 2)'))
+        self.assertFalse(self.errs('r = self.rng; x = [k for k in range(3)]; y = len(x) + carla.Location().x'))
+        self.assertTrue(self.errs('y = math.pi'))   # the template does not import math
+
+    def test_ctx_alias(self):
+        self.assertTrue(self.errs('s, ctx = self.site, self.ctx; x = ctx.sim_dt'))
+        self.assertTrue(self.errs('ctx = self.ctx; x = ctx.sim_dt'))
+        self.assertFalse(self.errs('s, ctx = self.site, self.ctx; x = ctx.ticks(1.0)'))
+
+    def test_allow_street(self):
+        self.assertTrue(self.errs('kit.walk(self.p, self.d, 1.0, ALLOW_STREET=True)'))
+        self.assertTrue(self.errs('pass', needs_street=True))
+        self.assertFalse(self.errs('pass', 'ALLOW_STREET = True', needs_street=True))
+        self.assertFalse(self.errs('pass'))
+
+    def test_site_arity(self):
+        self.assertTrue(self.errs('s = self.site; x = s.along(1.0, 2.0)'))
+        self.assertTrue(self.errs('x = self.site.at(1.0)'))
+        self.assertFalse(self.errs('s, c = self.site, self.ctx; x = s.along(s.at(1.0, -1.5)) + s.at(1.0, 2.0, 0.5).x'))
+
+    def test_needs_street(self):
+        from agentic.orchestrator import needs_street
+        ped = {'main_role': 'p', 'actors': [{'role': 'p', 'kind': 'adult'}], 'checks': []}
+        car = {'main_role': 'c', 'actors': [{'role': 'c', 'kind': 'car'}],
+               'checks': [{'metric': 'in_road_s', 'role': 'c', 'op': '>=', 'value': 5}]}
+        req = [{'metric': 'stopped_in_driving_lane_s', 'role': '$main', 'op': '>=', 'value': 3, 'variant': 'anomaly'}]
+        self.assertTrue(needs_street(ped, req))
+        self.assertFalse(needs_street(ped, [dict(req[0], variant='nominal')]))
+        self.assertFalse(needs_street(car))
+
+    def test_kit_scenes_still_clean(self):
+        from agentic import codecheck
+        for p in sorted((REPO / 'scenes').glob('*.py')):
+            src = p.read_text()
+            if 'kit.Scene' in src:
+                self.assertFalse([e for e in codecheck.check(src) if 'not defined' in e or 'is self.ctx' in e
+                                  or 'ALLOW_STREET' in e], p.name)
+
+
+
+class TestObserverSalvage(unittest.TestCase):
+    BROKEN = ('```json\n{"images": [{"id": 1, "where": "road", "doing": "riding"}]}\n'
+              '{"id": 2, "where": "road", "doing": "riding"}]}\n{"id": 3, "where": "road", "doing": "riding"}]}\n```')
+
+    def test_salvage_collects_every_entry(self):
+        from agentic.agents import salvage_images
+        self.assertEqual([d['id'] for d in salvage_images(self.BROKEN)['images']], [1, 2, 3])
+        self.assertIsNone(salvage_images('no json here'))
+
+    def test_describe_uses_salvage_without_retry(self):
+        from agentic import agents
+        calls = []
+
+        class LLM:
+            def chat(s, messages, *a, **kw):
+                calls.append(1)
+                return self.BROKEN
+        out = agents.Auditor(LLM(), Config()).describe([{'neutral': 'n', 'path': None}] * 3)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([d['doing'] for d in out], ['riding'] * 3)
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestDetrendBend(unittest.TestCase):
+    def test_bend_removed_weave_kept(self):
+        import math
+        from agentic.motion_checks import detrend_bend
+        bend = [(a, 0.002 * (a - 15) ** 2) for a in [i * 0.3 for i in range(100)]]      # ~0.45 m bow over 30 m
+        weave = [(a, l + 0.6 * math.sin(a / 2.0)) for a, l in bend]                    # +-0.6 m weave on the bend
+        span = lambda s: max(l for _, l in s) - min(l for _, l in s)
+        self.assertGreater(span(bend), 0.4)
+        self.assertLess(span(detrend_bend(bend)), 0.01)
+        self.assertGreater(span(detrend_bend(weave)), 1.0)
+        short = [(a * 0.05, l) for a, l in bend]                                        # < 10 m along: untouched
+        self.assertEqual(detrend_bend(short), short)
+
+
+class TestRulesFromChecks(unittest.TestCase):
+    def chk(self, metric, ok, variant='anomaly'):
+        return {'check': {'metric': metric, 'variant': variant}, 'ok': ok}
+
+    def test_passing_checks_overrule_judge(self):
+        from agentic.agents import decide_rules_from_checks
+        out = {'rules': {'A1': 'pass', 'A2': 'fail', 'A3': 'pass'}, 'scores': {'rule_compliance': 1}}
+        decide_rules_from_checks(out, [self.chk('lateral_span_m', True), self.chk('lateral_reversals', True)],
+                                 {'A2': ['lateral_span_m', 'lateral_reversals'], 'N1': ['lateral_span_m']})
+        self.assertEqual(out['rules']['A2'], 'pass')
+        self.assertEqual(out['scores']['rule_compliance'], 5)
+        self.assertEqual(out['rule_overrides'], {'A2': ['fail', 'pass']})
+        self.assertNotIn('N1', out['rules'])                     # nominal checks absent: judge's value kept
+
+    def test_failing_check_fails_rule_and_partial_coverage_ignored(self):
+        from agentic.agents import decide_rules_from_checks
+        out = {'rules': {'A1': 'pass', 'A2': 'pass'}, 'scores': {'rule_compliance': 5}}
+        decide_rules_from_checks(out, [self.chk('lateral_span_m', False)], {'A2': ['lateral_span_m'],
+                                 'A1': ['is_bicycle', 'lateral_span_m']})
+        self.assertEqual(out['rules'], {'A1': 'pass', 'A2': 'fail'})
+        self.assertEqual(out['scores']['rule_compliance'], 2)
+
+    def test_off_by_default(self):
+        from agentic.agents import decide_rules_from_checks
+        from agentic.config import Config
+        out = {'rules': {'A2': 'fail'}, 'scores': {'rule_compliance': 1}}
+        decide_rules_from_checks(out, [self.chk('lateral_span_m', True)], Config().rule_checks)
+        self.assertEqual(out['rules']['A2'], 'fail')
+
+    def test_score_recomputed_without_change(self):
+        from agentic.agents import decide_rules_from_checks
+        out = {'rules': {'A1': 'pass', 'A2': 'pass'}, 'scores': {'rule_compliance': 1}}
+        decide_rules_from_checks(out, [self.chk('lateral_span_m', True)], {'A2': ['lateral_span_m']})
+        self.assertEqual(out['scores']['rule_compliance'], 5)
+        self.assertNotIn('rule_overrides', out)
+
+
+class TestBlueprintFind(unittest.TestCase):
+    def test_find_argument_checked(self):
+        from agentic import codecheck, knowledge as K
+        from agentic.config import Config
+        bps = K.blueprints(REPO / 'agentic/data/blueprints_0.9.12.json')
+        if not bps:
+            self.skipTest('no blueprint dump')
+        bad = "class S:\n    def setup(self):\n        self.bike_id = 'bike_bicycle_01'\n" \
+              "        bp = self.ctx.world.get_blueprint_library().find(self.bike_id)\n" \
+              "        bp2 = self.ctx.world.get_blueprint_library().find('omafiets')\n"
+        errs = [e for e in codecheck.check(bad, blueprints=bps) if 'blueprint' in e]
+        self.assertEqual(len(errs), 2, errs)
+        ok = bad.replace('bike_bicycle_01', 'vehicle.bh.crossbike').replace("'omafiets'", "'vehicle.gazelle.omafiets'")
+        self.assertFalse([e for e in codecheck.check(ok, blueprints=bps) if 'blueprint' in e])
+
+    def test_kit_scenes_have_no_bad_find(self):
+        from agentic import codecheck, knowledge as K
+        from agentic.config import Config
+        bps = K.blueprints(REPO / 'agentic/data/blueprints_0.9.12.json')
+        if not bps:
+            self.skipTest('no blueprint dump')
+        for p in sorted((REPO / 'scenes').glob('*.py')):
+            self.assertFalse([e for e in codecheck.check(p.read_text(), blueprints=bps) if 'blueprint ids look' in e],
+                             p.name)
+
+
+class TestTrackJumps(unittest.TestCase):
+    def labels(self, jump_at=None):
+        T = []
+        for i in range(60):
+            x = 0.2 * i + (0.8 if jump_at is not None and i >= jump_at else 0.0)    # 5.1 m/s, + a 0.8 m jump
+            T.append([['ego', 0.0, 50.0, 0.0], ['lead_car', x + 1.0, 1.0, 0.0]])
+        return {'tracks': T, 'sim_dt': .039, 'trigger_frame': 0}
+
+    def test_jump_flagged_smooth_not(self):
+        from agentic.evidence import track_jumps
+        self.assertEqual([j[0] for j in track_jumps(self.labels(30), 3.0)], ['lead_car'])
+        self.assertEqual(track_jumps(self.labels(), 3.0), [])
+        self.assertEqual(track_jumps(self.labels(30), 0.0), [])          # off by default

@@ -37,6 +37,8 @@ def _ego_heading(L, i):
     return None
 
 
+CONTACT_FRAME = False         # cfg.contact_frame (set per run): sample the closest-approach frame too
+SPEED_FROM_POSITIONS = False  # cfg.speed_from_positions (set per run): max_speed of kinematic actors from positions
 CCTV_MAX_DIST = 60.0     # m; Config.cctv_max_dist_m overrides it per run (iteration 3: 40 m, ~27 px tall person)
 
 
@@ -182,6 +184,88 @@ def window(L):
     return s, (e if e is not None else n - 1), n
 
 
+def lane_timeline(L):
+    """{role: 'Sidewalk 0.0-8.6 s (0-26 m travelled); Driving 8.8-15.0 s (27-38 m travelled)'} from the map probe,
+    after the trigger, ego excluded. Tells the feedback agent WHEN and after HOW FAR an actor left the intended surface
+    (held-out set A, sidewalk_runner: three rounds moved the kerb offset while the runner actually ran past the end
+    of the site's sampled sidewalk after ~30 m)."""
+    pr = L.get('road_probe') or {}
+    dt = L.get('sim_dt') or .039
+    i0 = int(L.get('trigger_frame') or 0)
+    out = {}
+    for role, rows in (pr.get('roles') or {}).items():
+        if role == 'ego':
+            continue
+        rows = [r for r in rows if r[0] >= i0]
+        if not rows:
+            continue
+        path, prev, dist = {}, None, 0.0
+        for i, q in _series(L, role):
+            if q:
+                if prev:
+                    dist += math.sqrt((q[1] - prev[1]) ** 2 + (q[2] - prev[2]) ** 2)
+                prev = q
+            path[i] = dist
+        near = lambda f: path.get(f, path[max((k for k in path if k <= f), default=min(path))] if path else 0.0)
+        segs = []
+        for r in rows:
+            kind = r[1] or 'off-map'
+            if segs and segs[-1][0] == kind:
+                segs[-1][2] = r[0]
+            else:
+                segs.append([kind, r[0], r[0]])
+        merged = []                                    # drop one-sample off-map blips at lane seams, then re-merge
+        for sg in segs:
+            if sg[0] == 'off-map' and sg[1] == sg[2] and merged:
+                continue
+            if merged and merged[-1][0] == sg[0]:
+                merged[-1][2] = sg[2]
+            else:
+                merged.append(sg)
+        segs = merged
+        out[role] = '; '.join(f"{k} {(a - i0) * dt:.1f}-{(b - i0) * dt:.1f} s ({near(a):.0f}-{near(b):.0f} m travelled)"
+                              for k, a, b in segs[:12])
+    return out
+
+
+def track_jumps(L, ratio, floor=8.0, with_still=False):
+    """[(role, speed m/s, frame)] for one-frame moves faster than max(floor, ratio x the role's 95th-percentile
+    speed) after the trigger, ego excluded. Physics actors cannot triple their usual speed within one tick; a
+    set_transform jump can (iteration 5f braking: 0.78 m in 0.039 s = 19.9 m/s for a car doing 4.9 m/s)."""
+    T = L.get('tracks') or []
+    if not T or ratio <= 0:
+        return []
+    dt = L.get('sim_dt') or .039
+    i0 = min(int(L.get('trigger_frame') or 0), len(T) - 1)
+    roles = sorted({r[0] for fr in T for r in fr if isinstance(r, list) and r and r[0] != 'ego'})
+    out = []
+    for role in roles:
+        prev, sp = None, []
+        for i in range(i0, len(T)):
+            q = _frame_roles(L, i).get(role)
+            if not q or abs(q[1]) + abs(q[2]) < 1e-3:
+                prev = None
+                continue
+            if prev is not None:
+                sp.append((math.sqrt((q[1] - prev[1]) ** 2 + (q[2] - prev[2]) ** 2) / dt, i))
+            prev = q
+        if len(sp) < 10:
+            continue
+        s = sorted(v for v, _ in sp)
+        lim = max(floor, ratio * s[int(.95 * (len(s) - 1))])
+        v, i = max(sp)
+        if v > lim:
+            if with_still:
+                k = [f for _, f in sp].index(i)
+                still = 0
+                while k - 1 - still >= 0 and sp[k - 1 - still][0] < .05:
+                    still += 1
+                out.append((role, round(v, 1), i, still))
+            else:
+                out.append((role, round(v, 1), i))
+    return out
+
+
 def metrics(L, role, views):
     """Numbers the auditor and the acceptance gate use."""
     s, e, n = window(L)
@@ -216,7 +300,32 @@ def sample_frames(L, role, view, k):
         picks = [vis[round(j * (len(vis) - 1) / (k - 1))] for j in range(k)] if k > 1 else [vis[len(vis) // 2]]
     fps = 1.0 / L.get('sim_dt', 0.039)
     before = max(0, s - int(2 * fps))
+    if CONTACT_FRAME:
+        # held-out set A robbery_snatch (v6 and v7): the snatch fell between the sampled frames and the judge marked
+        # the rule "unclear"; add the frame where the main actor is closest to another tracked actor
+        c = contact_frame(L, role, s, e)
+        if c is not None and visible(L, c, role, view)[0] and all(abs(c - f) > 0.3 * fps for f in picks):
+            picks.append(c)          # only an in-view contact is added: it can show the judge the event, never hide it
     return sorted(set([before] + picks))
+
+
+def contact_frame(L, role, s, e, with_dist=False):
+    best = None
+    for i in range(s, e + 1):
+        row = _frame_roles(L, i)
+        p = row.get(role)
+        if not p or abs(p[1]) + abs(p[2]) < 1e-3:
+            continue
+        for r, q in row.items():
+            if r in (role, 'ego') or abs(q[1]) + abs(q[2]) < 1e-3 or str(
+                    (L.get('actor_types') or {}).get(r, '')).startswith('static.'):    # carried props are always close
+                continue
+            d = math.sqrt((p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2)
+            if best is None or d < best[0]:
+                best = (d, i, r)
+    if with_dist:
+        return best
+    return best[1] if best else None
 
 
 def extract(video, frames, out_dir, width=640, prefix='f'):
@@ -329,6 +438,7 @@ CHECK_METRICS = {
     'max_along_m': 'largest displacement along the road (absolute, m) of role after the trigger',
     'max_speed': 'highest speed (m/s) of role after the trigger',
     'max_drop_m': 'largest drop (m) of role\'s height below its height at the trigger: ~0.7+ when a person falls / lies down',
+    'down_s': 'longest continuous time (s) role stays >= 0.5 m below its height at the trigger (fallen / lying down)',
     'min_gap_m': 'smallest distance (m) between role and other after the trigger',
     'final_gap_m': 'distance (m) between role and other at the end of the clip',
     'visible_s': 'seconds role is inside the judged camera view after the trigger',
@@ -402,10 +512,22 @@ def eval_check(L, chk, view):
         x = acr[-1]
     elif m == 'max_along_m':
         x = max(alg)
+    elif m == 'down_s':
+        run = best = 0
+        for _, p in S:
+            run = run + 1 if p0[3] - p[3] >= 0.5 else 0
+            best = max(best, run)
+        x = best / fps
     elif m == 'max_drop_m':
         x = max(p0[3] - p[3] for _, p in S)
     elif m == 'max_speed':
         x = max(p[4] for _, p in S)
+        if SPEED_FROM_POSITIONS and x < 0.05 and len(S) > 1:
+            # set_transform / kinematic actors report zero velocity (held-out set A, throwing_object: a thrown briefcase
+            # read 0.00 m/s); use the position-derived speed over 0.5 s windows instead (no single-frame jumps)
+            lag = max(1, round(.5 * fps))
+            x = max((math.sqrt((S[k][1][1] - S[k - lag][1][1]) ** 2 + (S[k][1][2] - S[k - lag][1][2]) ** 2)
+                     / ((S[k][0] - S[k - lag][0]) / fps) for k in range(lag, len(S))), default=0.0)
     elif m == 'visible_s':
         x = sum(1 for i, _ in S if visible(L, i, role, view)[0]) / fps
     else:                                                  # min_gap_m / final_gap_m

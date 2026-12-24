@@ -37,7 +37,7 @@ class Config:
     json_retries: int = 2
     use_fewshot: bool = True         # verified examples in the creator / synthesizer / feedback prompts (agentic/fewshot)
     fewshot_holdout: list = field(default_factory=list)   # names / tasks to leave out (e.g. the task under test)
-    generation_revision: int = 1     # 2: typed API notes and goal-specific motion guidance; 3: + trigger/space notes
+    generation_revision: int = 1     # 2: typed API notes and goal-specific motion guidance; 3: + trigger/space notes; 4: + placeholder check schema; 5: + pedestrian lane-stop recipe
     required_checks: list = field(default_factory=list)  # evaluator-owned; $main resolves to the main actor
     blueprints_file: str = ''        # JSON {"ids": [...]} dumped from the server: blueprint ids are checked statically            # re-ask when an answer is not valid JSON / has no code block
 
@@ -63,10 +63,34 @@ class Config:
     zoom_strip_s: float = 0.0        # >0: each zoom is a 3-panel strip (t, t+x, t+2x) of one crop, to show motion
     observer_motion: bool = False    # blind observer told how to read strips and asked for moving/stationary
     judge_uses_checks: bool = False  # judge told the measured track checks decide motion/timing rules (iteration 4)
+    # {rule id: [metric, ...]}: a rule whose content the listed contract checks fully measure is decided by them, not
+    # by the judge (iteration 5e: every cyclist check passed, the judge failed "weaves" on "lying on a motorcycle").
+    # Hand-authored with the contracts; empty = the judge decides every rule.
+    rule_checks: dict = field(default_factory=dict)
+    # Improvements from the set-A held-out failures (2026-12-21); all off by default = earlier runs unchanged.
+    llm_extra: dict = field(default_factory=dict)   # extra request fields, e.g. llama.cpp DRY anti-repetition sampling
+    loop_guard: bool = False         # stream answers and cut a repetition loop off early (finish = 'loop')
+    revise_token_cap: bool = False   # a code revision may use at most ~1.6x the current code's tokens + 800
+    lane_timeline: bool = False      # feedback sees each actor's measured lane-type segments (time, distance travelled)
+    feedback_can_drop_checks: bool = False  # feedback may drop one of the creator's own checks that contradicts a rule
+    speed_from_positions: bool = False  # max_speed of a kinematic actor (reports 0) from its positions
+    check_history: bool = False      # feedback sees every check's value per round (unchanged after a revision = suspect)
+    codecheck_types: bool = False    # static check: set_transform(Location) / carla.Transform(loc, number)
+    track_all_actors: bool = False   # static check: every spawned self.<actor> must be in self.tracked
+    keep_valid_ideas: bool = False   # creator answer: drop malformed ideas instead of rejecting all
+    feedback_travel: bool = False    # feedback told to compare travel with the plan and the ~50 m site
+    relax_invented_thresholds: bool = False  # feedback may relax (<=30%) a failing creator threshold the request lacks
+    revise_from_best: bool = False   # a round failing more checks than the best earlier round: revise from the best code
+    grounded_checks: bool = False    # every creator check quotes the request words it measures; others dropped
+    contact_frame: bool = False      # auditor frames include the main actor's closest approach to another actor
+    visibility_short_events: bool = False  # an event shorter than min_visible_s passes when >= 90% of it is in view
+    twin_only_final: bool = False    # final step judges only the nominal twin (2 calls) instead of re-auditing (3)
 
     # acceptance gates (programmatic; the auditor must also pass the clip)
     min_visible_s: float = 3.0       # main actor inside the requested camera's view for at least this long
     min_audit_score: float = 3.0     # mean of the auditor's 0-5 scores
+    jump_ratio: float = 0.0          # >0: fail a clip where a tracked actor moves > max(8 m/s, ratio x its 95th-pct
+                                     # speed) in one frame after the trigger (set_transform jumps; iteration 5f: 0.78 m)
     cctv_max_dist_m: float = 60.0    # the main actor counts as in the CCTV view only nearer than this (iteration 3: 40)
 
     # ablation switches (all on = the full system)

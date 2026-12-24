@@ -41,6 +41,8 @@ def main():
     ap.add_argument('--every', type=int, default=5)
     ap.add_argument('--host', default='localhost')
     ap.add_argument('--port', type=int, default=2000)
+    ap.add_argument('--load-map', action='store_true',
+                    help='load the clip\'s map if the server has another one (held-out scoring of ChatScene tracks)')
     a = ap.parse_args()
     L = json.loads((Path(a.clip) / 'labels.json').read_text())
     T = L.get('tracks') or []
@@ -50,6 +52,9 @@ def main():
     client.set_timeout(30.0)
     cmap = client.get_world().get_map()
     want = L.get('town') or L.get('map')
+    if want and not cmap.name.endswith(want) and a.load_map:
+        client.set_timeout(120.0)
+        cmap = client.load_world(want).get_map()
     if want and not cmap.name.endswith(want):           # wrong map = silently wrong ground truth: refuse
         sys.exit(f'server map {cmap.name} is not the clip\'s {want}: probe right after rendering the clip')
     out = {}

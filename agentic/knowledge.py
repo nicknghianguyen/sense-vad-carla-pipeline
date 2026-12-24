@@ -157,3 +157,22 @@ def feedback_examples(holdout=()):
     if not p.exists():
         return []
     return [e for e in json.loads(p.read_text()) if not _held([e.get('task'), e.get('source')], holdout)]
+
+
+def method_arity(mod, *classes):
+    """{method: (min_args, max_args or None)} for the given classes in scenes/<mod>.py, self excluded; a method
+    defined by several classes gets the widest range (any of them may be the runtime object)."""
+    tree = ast.parse((SCENES / f'{mod}.py').read_text())
+    out = {}
+    for n in tree.body:
+        if isinstance(n, ast.ClassDef) and n.name in classes:
+            for b in n.body:
+                if isinstance(b, ast.FunctionDef) and not b.name.startswith('__'):
+                    pos = [a.arg for a in b.args.args][1:]
+                    lo = len(pos) - len(b.args.defaults)
+                    hi = None if b.args.vararg else len(pos) + len(b.args.kwonlyargs)
+                    if b.name in out:
+                        olo, ohi = out[b.name]
+                        lo, hi = min(lo, olo), (None if hi is None or ohi is None else max(hi, ohi))
+                    out[b.name] = (lo, hi)
+    return out

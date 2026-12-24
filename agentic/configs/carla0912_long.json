@@ -1,6 +1,6 @@
 {
  "carla_python": "/home/carla2025/anaconda3/envs/sensevad_912/bin/python",
- "carla_root": "/mnt/newdisk_lokman/CARLA_0.9.12_RSS_clean",
+ "carla_root": "/home/carla2025/CARLA_0.9.12_RSS",
  "tm_port": 8010,
  "max_iterations": 4,
  "max_repairs": 3,

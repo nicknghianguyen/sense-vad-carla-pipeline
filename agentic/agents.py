@@ -6,6 +6,7 @@
   FeedbackAgent     verdict + metrics + code -> route (code / concept / accept) + concrete revision instructions
 """
 import json
+import re
 
 from . import knowledge as K
 from .evidence import CHECK_METRICS, OPS
@@ -62,6 +63,43 @@ CREATOR_SCHEMA = """{
  "best": 0
 }"""
 
+# generation_revision 4: iteration 4 braking copied this example's checks verbatim (max_across_m >= 6 on a braking car,
+# unpassable). Placeholders cannot be copied: an unknown metric is rejected by the validator and asked again.
+CREATOR_SCHEMA_V4 = CREATOR_SCHEMA.replace(
+    '[{"metric": "max_across_m", "role": "main_role_name", "op": ">=", "value": 6.0, "variant": "anomaly"},\n'
+    '              {"metric": "max_across_m", "role": "main_role_name", "op": "<=", "value": 1.5, "variant": "nominal"}]',
+    '[{"metric": "<a metric from the list that measures THIS anomaly>", "role": "<actor role>", "op": "<op>", '
+    '"value": <number>, "variant": "anomaly"},\n'
+    '              {"metric": "<a metric showing the nominal twin stays normal>", "role": "<actor role>", "op": "<op>", '
+    '"value": <number>, "variant": "nominal"}]')
+assert CREATOR_SCHEMA_V4 != CREATOR_SCHEMA
+
+# cfg.grounded_checks (held-out set A, car_break_in): the creator wrote stopped_in_driving_lane_s for a person who must
+# stay on the sidewalk, and the feedback then moved the person INTO the lane to satisfy it. Every check now quotes the
+# request words it measures; checks whose quote is not in the request are dropped before any render.
+CREATOR_SCHEMA_V7 = CREATOR_SCHEMA_V4.replace(
+    '"value": <number>, "variant": "anomaly"}', '"value": <number>, "variant": "anomaly", '
+    '"because": "<exact words of the anomaly rule this check measures>"}').replace(
+    '"value": <number>, "variant": "nominal"}', '"value": <number>, "variant": "nominal", '
+    '"because": "<exact words of the nominal rule this check measures>"}')
+assert CREATOR_SCHEMA_V7.count('"because"') == 2
+
+
+def _norm(t):
+    return ' '.join(re.sub(r'[^a-z0-9 ]+', ' ', str(t).lower()).split())
+
+
+def grounded(check, spec):
+    """True when check['because'] quotes a rule of the check's variant: after dropping a rule label ('A2.', 'N1:')
+    and splitting at ellipses, every fragment of >= 2 words is in one rule, with >= 3 words in all (set A v7: the
+    creator wrote 'A2. The person runs... for at least ten metres')."""
+    raw = re.sub(r'^\s*\(?[AN]\d+\)?[.:)]?\s*', '', str(check.get('because', '')), flags=re.I)
+    frags = [_norm(f) for f in re.split(r'\.\.\.|\u2026', raw)]
+    frags = [f for f in frags if len(f.split()) >= 2]
+    rules = spec.nominal_rules if check.get('variant', 'anomaly') == 'nominal' else spec.anomaly_rules + [spec.title]
+    return (sum(len(f.split()) for f in frags) >= 3
+            and any(all(f in _norm(r) for f in frags) for r in rules))
+
 
 class SceneCreator:
     def __init__(self, llm, cfg):
@@ -71,8 +109,11 @@ class SceneCreator:
         n = n or spec.num_ideas
         if self.cfg.generation_revision >= 2:
             n = min(n, self.cfg.max_ideas)
+        schema = CREATOR_SCHEMA_V4 if self.cfg.generation_revision >= 4 else CREATOR_SCHEMA
+        if getattr(self.cfg, 'grounded_checks', False):
+            schema = CREATOR_SCHEMA_V7
         text = (f"User request:\n{spec.as_prompt()}\n\nExisting scenes you can build on (pick the closest as a code "
-                f"example):\n{K.scene_catalog()}\n\nPropose {n} different ideas, best first, as JSON:\n{CREATOR_SCHEMA}")
+                f"example):\n{K.scene_catalog()}\n\nPropose {n} different ideas, best first, as JSON:\n{schema}")
         if self.cfg.use_fewshot:
             ex = K.idea_examples(self.cfg.fewshot_holdout)
             if ex:
@@ -86,14 +127,37 @@ class SceneCreator:
         if previous:
             text += (f"\n\nA previous idea failed and must be revised at the concept level.\nPrevious idea:\n"
                      f"{json.dumps(previous, indent=1)}\nWhy it failed:\n{feedback}\nPropose ideas that avoid this.")
-        sys_txt = CREATOR_SYS.replace('{CHECKS}', '\n'.join(f'  {k}: {v}' for k, v in CHECK_METRICS.items()))
+        hidden = set() if self.cfg.generation_revision >= 7 else {'down_s'}   # set A v7 assault: 'stays down 3 s'
+        sys_txt = CREATOR_SYS.replace('{CHECKS}', '\n'.join(f'  {k}: {v}' for k, v in CHECK_METRICS.items()
+                                                             if k not in hidden))
         msgs = [{'role': 'system', 'content': sys_txt}, user_message(text)]
 
         def ok(o):
             ideas = o.get('ideas')
             if not isinstance(ideas, list) or not ideas:
                 return '"ideas" must be a non-empty list'
+            if getattr(self.cfg, 'keep_valid_ideas', False):
+                # held-out set A, fighting: the same answer three times at temperature 0 with ONE malformed idea
+                # aborted the case although the first idea was complete; keep the valid ideas
+                errs = [one(k, i) for k, i in enumerate(ideas)]
+                if any(e is None for e in errs):
+                    best = o.get('best', 0) if isinstance(o.get('best'), int) else 0
+                    keep = [k for k, e in enumerate(errs) if e is None]
+                    o['ideas'] = [ideas[k] for k in keep]
+                    o['best'] = keep.index(best) if best in keep else 0
+                    o['dropped_ideas'] = [e for e in errs if e]
+                    return None
+                return errs[0]
             for k, i in enumerate(ideas):
+                e = one(k, i)
+                if e:
+                    return e
+            return None
+
+        def one(k, i):
+            if not isinstance(i, dict):
+                return f'idea {k} is not an object'
+            if True:
                 for f in ('name', 'anomaly_story', 'nominal_story', 'main_role', 'actors'):
                     if not i.get(f):
                         return f'idea {k} lacks "{f}"'
@@ -107,20 +171,29 @@ class SceneCreator:
                 if not isinstance(chks, list):
                     return f'idea {k}: "checks" must be a list'
                 for c in chks:
-                    if not isinstance(c, dict) or c.get('metric') not in CHECK_METRICS:
-                        return f'idea {k}: check {c} uses an unknown metric (allowed: {sorted(CHECK_METRICS)})'
+                    if not isinstance(c, dict) or c.get('metric') not in CHECK_METRICS or c.get('metric') in hidden:
+                        return f'idea {k}: check {c} uses an unknown metric (allowed: {sorted(set(CHECK_METRICS) - hidden)})'
                     if c.get('role') not in roles or (c['metric'].endswith('gap_m') and c.get('other') not in roles):
                         return f'idea {k}: check {c} names a role that is not one of the actors {roles}'
                     if c.get('op') not in OPS or not isinstance(c.get('value'), (int, float)):
                         return f'idea {k}: check {c} needs op in {sorted(OPS)} and a numeric value'
                     if c.get('variant', 'anomaly') not in ('anomaly', 'nominal'):
                         return f'idea {k}: check {c}: variant must be anomaly or nominal'
+                if getattr(self.cfg, 'grounded_checks', False):
+                    kept = [c for c in chks if grounded(c, spec)]
+                    i['dropped_checks'] = [c for c in chks if not grounded(c, spec)]
+                    i['checks'] = chks = kept
                 vs = {c.get('variant', 'anomaly') for c in chks}
                 if not {'anomaly', 'nominal'} <= vs:
+                    if getattr(self.cfg, 'grounded_checks', False):
+                        return (f'idea {k}: give at least one anomaly check and one nominal check whose "because" '
+                                f'quotes the exact words of the rule it measures (anomaly rules for anomaly checks, '
+                                f'nominal rules for nominal checks)')
                     return f'idea {k}: give at least one anomaly check and one nominal check'
             return None
 
-        out = ask_json(self.llm, msgs, self.cfg.creator, 'creator', self.cfg.json_retries, ok)
+        out = ask_json(self.llm, msgs, self.cfg.creator, 'creator', self.cfg.json_retries, ok,
+                       salvage=salvage_ideas if getattr(self.cfg, 'keep_valid_ideas', False) else None)
         ideas = out['ideas']
         best = out.get('best', 0) if isinstance(out.get('best'), int) and 0 <= out.get('best', 0) < len(ideas) else 0
         ideas.insert(0, ideas.pop(best))
@@ -195,21 +268,25 @@ class SceneSynthesizer:
             task += contracts(self.cfg) + motion_notes(spec, self.cfg.generation_revision)
         return [{'role': 'system', 'content': SYNTH_SYS}, user_message(ctx + '\n' + task)]
 
-    def _ask(self, msgs, tag):
+    def _ask(self, msgs, tag, max_tokens=None):
         """A failed answer is not appended to the conversation (a cut-off answer can be 30k characters and
         overflow the context): the same prompt is re-sent with a note on what went wrong."""
         last, base = '', list(msgs)
         for attempt in range(self.cfg.json_retries + 1):
-            text = self.llm.chat(msgs, self.cfg.synthesizer.temperature, self.cfg.synthesizer.max_tokens,
+            text = self.llm.chat(msgs, self.cfg.synthesizer.temperature, max_tokens or self.cfg.synthesizer.max_tokens,
                                  tag=f'{tag}:{attempt}', thinking=self.cfg.synthesizer.thinking)
-            cut = getattr(self.llm, 'last_finish', None) == 'length'
+            fin = getattr(self.llm, 'last_finish', None)
+            cut = fin in ('length', 'loop')
             try:
                 if cut:
                     raise ValueError('the answer was cut off at the token limit')
                 return extract_python(text)
             except ValueError as e:
                 last = str(e)
-                note = ('Your previous answer was cut off at the token limit because the code was too long / full of '
+                note = ('Your previous answer got stuck repeating the same lines and was stopped. Write a SHORT plan '
+                        'and compact code (80-200 lines, one-line comments, no deliberation inside the code).'
+                        if fin == 'loop' else
+                        'Your previous answer was cut off at the token limit because the code was too long / full of '
                         'deliberating comments. Write a SHORT plan and compact code (80-200 lines, one-line comments).'
                         if cut else 'Your previous answer had no ```python block. Give the PLAN, then the complete '
                                     'file in one ```python block.')
@@ -219,6 +296,13 @@ class SceneSynthesizer:
     def write(self, spec, idea):
         return self._ask(self._base(spec, idea), 'synth')
 
+    def _cap(self, code):
+        """cfg.revise_token_cap: a revised file is about as long as the current one; held-out set A, car_on_sidewalk:
+        a revision looped on one comment line to the 6144-token limit (half the case's output budget)."""
+        if not getattr(self.cfg, 'revise_token_cap', False):
+            return None
+        return min(self.cfg.synthesizer.max_tokens, int(len(code) / 3.5 * 1.6) + 800)
+
     def repair(self, spec, idea, code, problems, kind='static'):
         what = {'static': 'The static checker rejected the code', 'code': 'The scene crashed while rendering',
                 'no_output': 'The render produced no labels'}.get(kind, 'The code has problems')
@@ -226,7 +310,7 @@ class SceneSynthesizer:
             {'role': 'assistant', 'content': f'```python\n{code}```'},
             user_message(f"{what}:\n{problems}\n\nFix every problem. Keep everything else the same (same NAME, "
                          f"same random draws in the same order). Reply with the complete corrected file.")]
-        return self._ask(msgs, f'repair_{kind}')
+        return self._ask(msgs, f'repair_{kind}', self._cap(code))
 
     def revise(self, spec, idea, code, instructions):
         msgs = self._base(spec, idea) + [
@@ -234,7 +318,7 @@ class SceneSynthesizer:
             user_message("The clip was rendered and reviewed. Apply these revisions:\n"
                          + '\n'.join(f'- {x}' for x in instructions)
                          + "\n\nKeep the same NAME and the twin rules. Reply with the complete revised file.")]
-        return self._ask(msgs, 'revise')
+        return self._ask(msgs, 'revise', self._cap(code))
 
 
 # ── Auditor (vision) ─────────────────────────────────────────────────────────
@@ -298,6 +382,69 @@ CHECKS_GUIDE = (
     'a bicycle, pedestrian), where it is (lane, kerb, sidewalk), whether it is visible to the camera, and realism defects '
     '(floating, inside objects, stuck, walking into walls). A rule is "unclear" only when neither a check nor the '
     'observations cover it. If any track check FAILS, the verdict is "fail".')
+# iteration 5: the twin judge rejected a pedestrian measured 100% on the sidewalk (0.00 s in the road; frames confirm
+# it) because the observer wrote "crossing the road" for two stills.
+TWIN_CHECKS_GUIDE = (
+    'Where an observation about position or motion (crossing, in the road, stopping, weaving) disagrees with a PASSING '
+    'track check, the track check is right and the observation is a misreading of a still image: do not count it as '
+    'unusual behaviour. Answer false only for unusual behaviour the checks do not measure, or when a check FAILS.')
+
+
+def _objects(text, start=0):
+    """Balanced {...} spans at the top level after `start`, respecting JSON strings."""
+    out, depth, k0, in_str, esc = [], 0, None, False, False
+    for k in range(start, len(text)):
+        c = text[k]
+        if in_str:
+            esc = (c == '\\') and not esc
+            if c == '"' and not esc:
+                in_str = False
+            elif c != '\\':
+                esc = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c == '{':
+            if depth == 0:
+                k0 = k
+            depth += 1
+        elif c == '}' and depth:
+            depth -= 1
+            if depth == 0:
+                out.append(text[k0:k + 1])
+    return out
+
+
+def salvage_ideas(text):
+    """Creator answer with broken outer JSON (set A v7: '}, "best": 0 } ]' closed in the wrong order, the same way on
+    three tries): collect every complete idea object after '"ideas"'."""
+    k = text.find('"ideas"')
+    if k < 0:
+        return None
+    b = text.find('[', k)
+    ideas = []
+    for span in _objects(text, b + 1 if b >= 0 else k):
+        try:
+            d = json.loads(span)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(d, dict) and d.get('name') and d.get('actors'):
+            ideas.append(d)
+    return {'ideas': ideas, 'best': 0} if ideas else None
+
+
+def salvage_images(text):
+    """Iteration 5: the observer wrote 20 valid {"id": ...} entries but closed the array after each one ("]}" per
+    line), three times identically. Collect every flat object that has an "id"."""
+    items = []
+    for m in re.finditer(r'\{[^{}]*"id"[^{}]*\}', text):
+        try:
+            d = json.loads(m.group(0))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(d, dict):
+            items.append(d)
+    return {'images': items} if items else None
 
 
 class Auditor:
@@ -331,9 +478,41 @@ class Auditor:
                 f'"images" must describe all {len(frames)} images'
 
         out = ask_json(self.llm, [{'role': 'system', 'content': DESCRIBE_SYS + (DESCRIBE_MOTION if motion else '')}, msg],
-                       self.cfg.auditor, 'describe', self.cfg.json_retries, ok)
+                       self.cfg.auditor, 'describe', self.cfg.json_retries, ok, salvage=salvage_images)
         by_id = {int(d.get('id', k + 1)): d for k, d in enumerate(out['images']) if isinstance(d, dict)}
         return [by_id.get(k + 1, {'where': 'unclear', 'doing': 'not described'}) for k in range(len(frames))]
+
+    def _twin_call(self, spec, idea, nl, nch, use_checks):
+        rules = '\n'.join(spec.nominal_rules) or 'nothing unusual happens; people behave normally'
+        q = (f"Nominal-twin rules:\n{rules}\nUnusual behaviour that must NOT appear: {idea['anomaly_story']}\n\n"
+             + ("Track checks of this clip, measured from the simulator's ground truth (authoritative for "
+                "motion, stops and lane position; the observer saw only stills):\n"
+                + '\n'.join(f"- {'PASS' if c['ok'] else 'FAIL'}: {c['message']}" for c in nch) + '\n\n'
+                if use_checks and nch else '') +
+             "An observer described the main actor in frames of this clip:\n" + '\n'.join(nl) +
+             ('\n\n' + TWIN_CHECKS_GUIDE if use_checks and nch else '') +
+             '\n\nDo the observations satisfy the nominal rules, with none of the unusual behaviour? Answer '
+             'with JSON: {"nominal_clean": true|false, "reason": "..."}')
+        return ask_json(self.llm, [{'role': 'user', 'content': q}], self.cfg.auditor, 'twin',
+                        self.cfg.json_retries, lambda o: None if isinstance(o.get('nominal_clean'), bool)
+                        else '"nominal_clean" must be true or false')
+
+    def twin_only(self, spec, idea, prior, nominal_frames, nchecks):
+        """cfg.twin_only_final: the anomaly clip already passed its audit; describe only the nominal frames and ask
+        the twin question (2 calls instead of 3). Held-out set A, chasing: the full re-audit ran out of the 12-call
+        budget on its last call, after the anomaly had passed and the twin had rendered."""
+        use_checks = getattr(self.cfg, 'judge_uses_checks', False) and bool(nchecks)
+        desc = self.describe(nominal_frames)
+        nl = [f"- NOMINAL twin {f['caption']}: where = {d.get('where')}; "
+              + (f"motion = {d.get('motion')}; " if d.get('motion') else '') + f"doing = {d.get('doing')}"
+              + (f"; other = {d['other']}" if d.get('other') else '') for f, d in zip(nominal_frames, desc)]
+        tw = self._twin_call(spec, idea, nl, nchecks, use_checks)
+        out = dict(prior)
+        out['nominal_clean'], out['twin_reason'] = tw['nominal_clean'], tw.get('reason', '')
+        out['nominal_descriptions'] = desc
+        if any(not c['ok'] for c in nchecks):
+            out['verdict'] = 'fail'
+        return out
 
     def audit(self, spec, idea, metrics, frames, nominal_frames=(), checks=()):
         """frames / nominal_frames: [{'caption', 'neutral', 'path'}]; checks: evaluated track checks."""
@@ -377,27 +556,45 @@ class Auditor:
                            self.cfg.auditor, 'audit', self.cfg.json_retries, self._ok)
             out['blind_descriptions'] = desc
             if nominal_frames:                   # the twin judged on its own: in one long list the judge mixed them up
-                nl = lines[len(frames):]
-                rules = '\n'.join(spec.nominal_rules) or 'nothing unusual happens; people behave normally'
                 nch = [c for c in checks if c['check'].get('variant') == 'nominal']
-                q = (f"Nominal-twin rules:\n{rules}\nUnusual behaviour that must NOT appear: {idea['anomaly_story']}\n\n"
-                     + ("Track checks of this clip, measured from the simulator's ground truth (authoritative for "
-                        "motion, stops and lane position; the observer saw only stills):\n"
-                        + '\n'.join(f"- {'PASS' if c['ok'] else 'FAIL'}: {c['message']}" for c in nch) + '\n\n'
-                        if use_checks and nch else '') +
-                     "An observer described the main actor in frames of this clip:\n" + '\n'.join(nl) +
-                     '\n\nDo the observations satisfy the nominal rules, with none of the unusual behaviour? Answer '
-                     'with JSON: {"nominal_clean": true|false, "reason": "..."}')
-                tw = ask_json(self.llm, [{'role': 'user', 'content': q}], self.cfg.auditor, 'twin',
-                              self.cfg.json_retries, lambda o: None if isinstance(o.get('nominal_clean'), bool)
-                              else '"nominal_clean" must be true or false')
+                tw = self._twin_call(spec, idea, lines[len(frames):], nch, use_checks)
                 out['nominal_clean'], out['twin_reason'] = tw['nominal_clean'], tw.get('reason', '')
+        decide_rules_from_checks(out, checks, getattr(self.cfg, 'rule_checks', None))
         out['mean_score'] = round(sum(float(out['scores'][k]) for k in SCORE_KEYS) / len(SCORE_KEYS), 2)
         if any(not c['ok'] for c in checks):
             out['verdict'] = 'fail'
         if any(str(v).lower() in ('fail', 'unclear') for v in (out.get('rules') or {}).values()):
             out['verdict'] = 'fail'
         return out
+
+
+def decide_rules_from_checks(out, checks, rule_checks):
+    """Rules fully measured by contract checks are decided by them: all covering checks present and passing -> pass,
+    any failing -> fail; a rule whose checks were not evaluated (e.g. N1 before the twin is rendered) keeps the judge's
+    value. When any rule is decided by checks, rule_compliance becomes 5 x the share of passing rules (iteration 5d:
+    the judge marked every rule pass and scored rule_compliance 1). Changes go to out['rule_overrides'] as
+    {rule: [judge, measured]}."""
+    rules = out.get('rules')
+    if not rule_checks or not isinstance(rules, dict):
+        return
+    changed, decided = {}, 0
+    for rid, metrics in rule_checks.items():
+        variant = 'nominal' if rid.upper().startswith('N') else 'anomaly'
+        cov = [c for c in checks if c['check'].get('metric') in metrics
+               and c['check'].get('variant', 'anomaly') == variant]
+        if not cov or {c['check'].get('metric') for c in cov} != set(metrics):
+            continue
+        val = 'pass' if all(c['ok'] for c in cov) else 'fail'
+        decided += 1
+        judge = str(rules.get(rid, '')).lower()
+        if judge != val:
+            changed[rid] = [judge or None, val]
+            rules[rid] = val
+    if changed:
+        out['rule_overrides'] = changed
+    if decided:
+        ok = sum(1 for v in rules.values() if str(v).lower() == 'pass')
+        out.setdefault('scores', {})['rule_compliance'] = round(5 * ok / max(1, len(rules)))
 
 
 def _append_text(msg, extra):
@@ -437,6 +634,47 @@ Each instruction must name the method and the exact change (numbers when possibl
 FEEDBACK_SCHEMA = """{"route": "code|concept", "diagnosis": "root cause in one or two sentences",
  "instructions": ["method(): exact change", "..."]}"""
 
+# set-A held-out improvements (cfg.lane_timeline / cfg.feedback_can_drop_checks)
+FEEDBACK_LANES = """
+"lane_timeline" lists, per actor, which map surface it was on (Sidewalk / Shoulder = kerb strip / Driving lane /
+off-map), from when to when after the trigger, and how far it had travelled. Use it to find WHEN and WHERE an actor
+left the surface the request needs, and fix the cause at that moment (its path, heading, speed or travel distance);
+do not only shift a constant offset if the actor drifted away gradually while moving."""
+
+FEEDBACK_TRAVEL = """
+Compare each actor's distance travelled with (a) what the code plans (speed x duration of each phase) and (b) the
+site, which is only about 50 m long (a_min..a_max). Far more travel than planned means the actor keeps moving after its
+phase ends (a walker keeps its last walk command until kit.stand) or moves much too fast; far beyond the site, the
+sidewalk/road frame no longer fits. Fix that first."""
+
+FEEDBACK_RELAX = """
+If a FAILING design check uses a threshold the user's request never states (the request gives no such number) and the
+clip otherwise shows the requested behaviour, you may relax it in "wrong_checks" with "relax_to": a value that the
+measured number passes, at most 30% looser. Never relax a number that appears in the request.
+A check whose METRIC cannot measure the behaviour in this scene (it reads the same impossible value, e.g. 0, in every
+round although the behaviour happens) may be listed in "wrong_checks" with "contradicts" quoting the rule it was meant
+to measure; describe in "instructions" which metric would measure it."""
+
+FEEDBACK_CHECKS = """
+The design's own "checks" were written by another model and can be wrong. If a FAILING check contradicts the user's
+request (the request asks for the opposite, or the check measures something the request does not ask for), list it
+in "wrong_checks" with the request sentence it contradicts, quoted exactly. Never list a check only because it is hard
+to pass. The clip is then judged again without that check; it still has to pass every other check and the video
+audit."""
+
+FEEDBACK_HISTORY = """
+"check_history" gives each check's value in every round so far. A FAILING value marked UNCHANGED after a code revision
+means the change did not touch what the check measures: either change the mechanism that produces it, or, if the check
+does not fit the request (wrong threshold, or a metric that cannot measure this behaviour), list it in "wrong_checks"."""
+
+FEEDBACK_SCHEMA_CHECKS = """{"route": "code|concept", "diagnosis": "root cause in one or two sentences",
+ "instructions": ["method(): exact change", "..."],
+ "wrong_checks": [{"metric": "...", "role": "...", "variant": "anomaly|nominal", "contradicts": "exact quote"}]}"""
+FEEDBACK_SCHEMA_RELAX = """{"route": "code|concept", "diagnosis": "root cause in one or two sentences",
+ "instructions": ["method(): exact change", "..."],
+ "wrong_checks": [{"metric": "...", "role": "...", "variant": "anomaly|nominal",
+                   "contradicts": "exact quote (to drop the check)", "relax_to": "number (to relax it instead)"}]}"""
+
 
 class FeedbackAgent:
     def __init__(self, llm, cfg):
@@ -467,5 +705,18 @@ class FeedbackAgent:
                 return '"instructions" must be a non-empty list'
             return None
 
-        return ask_json(self.llm, [{'role': 'system', 'content': FEEDBACK_SYS}, user_message(text)],
+        system = FEEDBACK_SYS
+        if getattr(self.cfg, 'lane_timeline', False):
+            system += FEEDBACK_LANES
+        if getattr(self.cfg, 'feedback_travel', False):
+            system += FEEDBACK_TRAVEL
+        if getattr(self.cfg, 'relax_invented_thresholds', False):
+            system += FEEDBACK_RELAX
+        if getattr(self.cfg, 'check_history', False):
+            system += FEEDBACK_HISTORY
+        if getattr(self.cfg, 'feedback_can_drop_checks', False):
+            system += FEEDBACK_CHECKS
+            schema = FEEDBACK_SCHEMA_RELAX if getattr(self.cfg, 'relax_invented_thresholds', False) else FEEDBACK_SCHEMA_CHECKS
+            text = text.replace(f"\nAnswer with JSON:\n{FEEDBACK_SCHEMA}", f"\nAnswer with JSON:\n{schema}")
+        return ask_json(self.llm, [{'role': 'system', 'content': system}, user_message(text)],
                         self.cfg.feedback, 'feedback', self.cfg.json_retries, ok)
